@@ -143,6 +143,7 @@ type desktop struct {
 	minTrackX, minTrackY                                                                                               int32
 	minTrackDPI                                                                                                        int
 	dragSnapActive                                                                                                     bool
+	dragSnapFailed                                                                                                     bool
 	dragSnapDC                                                                                                         win.HDC
 	dragSnapBMP                                                                                                        win.HBITMAP
 	dragSnapOldBMP                                                                                                     win.HGDIOBJ
@@ -160,6 +161,8 @@ type desktop struct {
 	trayIcon                                                                                                           *walk.NotifyIcon
 	trayShowAction, trayMeshAction, trayFRPAction, traySettingsAction, trayExitAction                                  *walk.Action
 	langRefreshers                                                                                                     []func()
+	pendingEnrollTarget                                                                                                string
+	pendingEnrollKey                                                                                                   string
 }
 
 func runDesktop() {
@@ -626,14 +629,22 @@ func (a *desktop) join() {
 	candidate := clientapi.New(base, "")
 	candidate.Context = a.ctx
 	candidate.AgentVersion = appVersion
+	enrollTarget := base + "\x00" + code
+	if a.pendingEnrollTarget != enrollTarget || a.pendingEnrollKey == "" {
+		a.pendingEnrollTarget = enrollTarget
+		a.pendingEnrollKey = clientapi.NewIdempotencyKey()
+	}
+	enrollKey := a.pendingEnrollKey
 	go func() {
-		m, err := candidate.Enroll(code, a.identity.RegisterRequest(), a.identity.PrivateKey)
+		m, err := candidate.EnrollWithIdempotencyKey(code, a.identity.RegisterRequest(), a.identity.PrivateKey, enrollKey)
 		a.ui(func() {
 			a.setJoinBusy(false)
 			if err != nil {
 				a.showErrorWithAPI(tr("加入网络", "Join network"), err, candidate)
 				return
 			}
+			a.pendingEnrollTarget = ""
+			a.pendingEnrollKey = ""
 			a.joinAfter = nil
 			a.code.SetText("")
 			a.token = ""

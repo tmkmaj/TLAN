@@ -57,7 +57,7 @@ Run `bash install.sh --help` for all flags (`--no-caddy`, `--binary`, `--https-p
 | Port / Protocol | Purpose | Notes |
 | --- | --- | --- |
 | `TCP 8443` | Control API & TLS relay gateway (Caddy) | Default client connection port |
-| `TCP 8444` | Web Admin Console (Caddy) | Access `https://<your-host>:8444/admin` |
+| `TCP 8444` | Web Admin Console (Caddy) | Access `https://<your-host>:8444/admin` (installers set `server.admin_public_url` to permit proxied `Host`/`Origin` and `Secure` cookies) |
 | `TCP 80` | ACME HTTP challenge for domain TLS | Required when using automatic Let's Encrypt |
 | `UDP 3478` | STUN UDP probing & NAT traversal | Used for latency charts and P2P punching |
 
@@ -92,18 +92,18 @@ sudo systemctl restart tlan
 ```
 
 Outputs are generated at:
-- **Single-File Windows Installer (Recommended)**: `dist\TLAN-Setup-v1.3.1-windows-amd64.exe`
+- **Single-File Windows Installer (Recommended)**: `dist\TLAN-Setup-v1.4.0-windows-amd64.exe`
   - Supports custom installation paths and bundles `TLAN.exe`, `wintun.dll`, and `frpc.exe` into one executable installer.
   - Automatically registers Start Menu shortcuts (visible under **Recently Added** & the Windows **Apps list**), an optional Desktop shortcut, and a **Windows Apps & Features** uninstaller (`TLAN-Uninstall.exe`).
   - Supports toggling **Launch at login** directly during setup.
 - **Portable Directory**: `dist\windows\TLAN.exe` (with `wintun.dll`, `frpc.exe`, `tlan-icon.png`)
-- **Portable Archive**: `dist\TLAN-client-v1.3.1-windows-amd64.zip`
+- **Portable Archive**: `dist\TLAN-client-v1.4.0-windows-amd64.zip`
 
 > **Single-Instance Activation**: Launching `TLAN.exe` while an instance is already running automatically brings the existing window to the foreground instead of opening duplicate instances.
 
 ---
 
-## Versioning & Compatibility Policy (v1.3.1)
+## Versioning & Compatibility Policy (v1.4.0)
 
 TLAN uses **`Major.Minor.Patch`** semantic versioning:
 

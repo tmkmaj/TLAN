@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"debug/elf"
 	"encoding/binary"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,7 +20,7 @@ func TestPreparePreservesExistingNetworkAndState(t *testing.T) {
 		t.Fatal(err)
 	}
 	original, _ := os.ReadFile(source)
-	if err := prepare(source, target); err != nil {
+	if err := prepare(source, target, ""); err != nil {
 		t.Fatal(err)
 	}
 	after, err := config.LoadFile(target)
@@ -53,7 +54,7 @@ func TestPrepareMigratesOnlyControlTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := prepare(source, target); err != nil {
+	if err := prepare(source, target, ""); err != nil {
 		t.Fatal(err)
 	}
 	after, err := config.LoadFile(target)
@@ -72,7 +73,7 @@ func TestPrepareLegacyStateAndInvalidConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepare(source, target); err != nil {
+	if err := prepare(source, target, ""); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.LoadFile(target)
@@ -88,7 +89,7 @@ func TestPrepareLegacyStateAndInvalidConfig(t *testing.T) {
 	if err := os.WriteFile(source, []byte("invalid: true\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepare(source, target); err == nil {
+	if err := prepare(source, target, ""); err == nil {
 		t.Fatal("accepted invalid config")
 	}
 }
@@ -105,7 +106,7 @@ func TestPrepareRejectsSharedStorage(t *testing.T) {
 	if err := os.WriteFile(source, b, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepare(source, filepath.Join(dir, "prepared.yml")); err == nil {
+	if err := prepare(source, filepath.Join(dir, "prepared.yml"), ""); err == nil {
 		t.Fatal("accepted a shared parent directory")
 	}
 }
@@ -142,5 +143,29 @@ func TestVerifyELFRejectsDynamicLoaderAndWrongArchitecture(t *testing.T) {
 				t.Fatalf("valid=%v err=%v", test.valid, err)
 			}
 		})
+	}
+}
+
+func TestResolveProbeDialTargets(t *testing.T) {
+	local := []netip.Addr{netip.MustParseAddr("10.0.0.5"), netip.MustParseAddr("127.0.0.1")}
+
+	p, f := resolveProbeDialTargets("", "8443", local)
+	if p != "127.0.0.1:8443" || f != "" {
+		t.Fatalf("empty host = (%q, %q)", p, f)
+	}
+
+	p, f = resolveProbeDialTargets("10.0.0.5", "8443", local)
+	if p != "10.0.0.5:8443" || f != "127.0.0.1:8443" {
+		t.Fatalf("local interface IP = (%q, %q)", p, f)
+	}
+
+	p, f = resolveProbeDialTargets("203.0.113.10", "8443", local)
+	if p != "203.0.113.10:8443" || f != "127.0.0.1:8443" {
+		t.Fatalf("NAT EIP = (%q, %q)", p, f)
+	}
+
+	p, f = resolveProbeDialTargets("tlan.example.com", "8443", local)
+	if p != "tlan.example.com:8443" || f != "127.0.0.1:8443" {
+		t.Fatalf("hostname = (%q, %q)", p, f)
 	}
 }

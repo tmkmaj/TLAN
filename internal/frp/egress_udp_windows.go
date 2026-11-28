@@ -19,7 +19,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const udpSessionIdleTimeout = 2 * time.Minute
+const (
+	udpSessionIdleTimeout  = 45 * time.Second
+	udpSessionReapInterval = 15 * time.Second
+	maxUDPRelaySessions    = 32
+)
 
 // udpEgressProxy is a loopback-only UDP relay for FRP transports that cannot
 // use FRP's TCP proxyURL option (KCP and QUIC). It resolves and pins every
@@ -32,14 +36,24 @@ type udpEgressProxy struct {
 	protected     []netip.Prefix
 	meshInterface string
 
-	ctx    context.Context
-	cancel context.CancelFunc
+	ctx        context.Context
+	cancel     context.CancelFunc
+	allowedPID atomic.Uint32
 
 	mu        sync.Mutex
 	sessions  map[string]*udpRelaySession
 	closing   bool
 	wg        sync.WaitGroup
 	closeOnce sync.Once
+}
+
+// SetAllowedPID restricts new UDP relay sessions to loopback sockets owned by
+// pid (typically the managed frpc subprocess). Passing 0 clears the filter.
+func (p *udpEgressProxy) SetAllowedPID(pid uint32) {
+	if p == nil {
+		return
+	}
+	p.allowedPID.Store(pid)
 }
 
 type udpRelaySession struct {
@@ -142,11 +156,23 @@ func (p *udpEgressProxy) sessionFor(clientAddr *net.UDPAddr) (*udpRelaySession, 
 		return nil, errors.New("UDP egress proxy is closing")
 	}
 	if session := p.sessions[key]; session != nil && !session.closed.Load() {
+		if allowedPID := p.allowedPID.Load(); allowedPID != 0 && !udpLoopbackPortOwnedByPID(uint16(client.Port), allowedPID) {
+			p.mu.Unlock()
+			return nil, errors.New("UDP client port no longer owned by allowed process")
+		}
 		session.lastSeen.Store(time.Now().UnixNano())
 		p.mu.Unlock()
 		return session, nil
 	}
+	if len(p.sessions) >= maxUDPRelaySessions {
+		p.mu.Unlock()
+		return nil, errors.New("UDP egress proxy active session limit reached")
+	}
 	p.mu.Unlock()
+
+	if allowedPID := p.allowedPID.Load(); allowedPID != 0 && !udpLoopbackPortOwnedByPID(uint16(client.Port), allowedPID) {
+		return nil, errors.New("UDP client socket is not owned by allowed process")
+	}
 
 	upstream, err := p.dialUpstream(p.ctx)
 	if err != nil {
@@ -164,6 +190,11 @@ func (p *udpEgressProxy) sessionFor(clientAddr *net.UDPAddr) (*udpRelaySession, 
 		p.mu.Unlock()
 		session.close()
 		return existing, nil
+	}
+	if len(p.sessions) >= maxUDPRelaySessions {
+		p.mu.Unlock()
+		session.close()
+		return nil, errors.New("UDP egress proxy active session limit reached")
 	}
 	p.sessions[key] = session
 	p.wg.Add(1)
@@ -274,7 +305,7 @@ func (p *udpEgressProxy) removeSession(session *udpRelaySession) {
 
 func (p *udpEgressProxy) reapIdle() {
 	defer p.wg.Done()
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(udpSessionReapInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -296,4 +327,72 @@ func (p *udpEgressProxy) reapIdle() {
 			}
 		}
 	}
+}
+
+var (
+	modIphlpapi              = windows.NewLazySystemDLL("iphlpapi.dll")
+	procGetExtendedUdpTable  = modIphlpapi.NewProc("GetExtendedUdpTable")
+)
+
+type mibUDPRowOwnerPID struct {
+	LocalAddr uint32
+	LocalPort uint32
+	OwningPID uint32
+}
+
+func udpLoopbackPortOwnedByPID(port uint16, pid uint32) bool {
+	if port == 0 || pid == 0 {
+		return false
+	}
+	const (
+		afInet          = 2
+		udpTableOwnerID = 1
+		loopbackNetOrd  = 0x0100007f // 127.0.0.1 in network byte order (little-endian uint32)
+	)
+	size := uint32(4096)
+	for attempt := 0; attempt < 4; attempt++ {
+		buf := make([]byte, size)
+		ret, _, _ := procGetExtendedUdpTable.Call(
+			uintptr(unsafe.Pointer(&buf[0])),
+			uintptr(unsafe.Pointer(&size)),
+			0,
+			afInet,
+			udpTableOwnerID,
+			0,
+		)
+		if ret == uintptr(windows.ERROR_INSUFFICIENT_BUFFER) {
+			if size < 4096 {
+				size = 4096
+			}
+			continue
+		}
+		if ret != 0 {
+			return false
+		}
+		if len(buf) < 4 {
+			return false
+		}
+		count := binary.LittleEndian.Uint32(buf[:4])
+		rowSize := unsafe.Sizeof(mibUDPRowOwnerPID{})
+		maxCount := (len(buf) - 4) / int(rowSize)
+		if int(count) > maxCount {
+			count = uint32(maxCount)
+		}
+		for i := 0; i < int(count); i++ {
+			offset := 4 + i*int(rowSize)
+			row := (*mibUDPRowOwnerPID)(unsafe.Pointer(&buf[offset]))
+			if row.OwningPID != pid {
+				continue
+			}
+			rowPort := uint16(row.LocalPort>>8) | uint16(row.LocalPort&0xff)<<8
+			if rowPort != port {
+				continue
+			}
+			if row.LocalAddr == 0 || row.LocalAddr == loopbackNetOrd {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }

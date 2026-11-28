@@ -375,3 +375,23 @@ func TestRelayQueueDepthValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateAdminPublicURL(t *testing.T) {
+	cfg, err := newDefault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, valid := range []string{"", "http://127.0.0.1:8444", "https://203.0.113.10:8444", "https://admin.example.com:8444"} {
+		cfg.Server.AdminPublicURL = valid
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("AdminPublicURL=%q validation = %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"ftp://203.0.113.10:8444", "https://admin.example.com/path", "https://user:pass@admin.example.com:8444", "admin.example.com:8444"} {
+		cfg.Server.AdminPublicURL = invalid
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "admin_public_url") {
+			t.Fatalf("AdminPublicURL=%q validation = %v, want admin_public_url error", invalid, err)
+		}
+	}
+}
+

@@ -48,6 +48,16 @@ type Server struct {
 	relayStreamTotal int
 	relayStreams     map[core.DeviceID]int
 	relayPairs       map[string]network.RelayTicket
+	enrollMu         sync.Mutex
+	enrollCache      map[string]cachedEnrollment
+}
+
+type cachedEnrollment struct {
+	deviceID  string
+	admin     bool
+	codeHash  [32]byte
+	sealed    json.RawMessage
+	expiresAt time.Time
 }
 
 func (s *Server) Handler() http.Handler {
@@ -237,8 +247,12 @@ func (s *Server) relaySessions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if ticket, ok := s.relayPairs[pairKey]; ok {
-		writeJSON(w, http.StatusCreated, ticket.TicketFor(callerDevice))
-		return
+		if extended, active := s.Relay.ExtendSession(ticket, ttl); active {
+			s.relayPairs[pairKey] = extended
+			writeJSON(w, http.StatusCreated, extended.TicketFor(callerDevice))
+			return
+		}
+		delete(s.relayPairs, pairKey)
 	}
 	ticket, err := s.Relay.CreateSession(source, target, ttl)
 	if err != nil {
@@ -558,6 +572,17 @@ func (s *Server) devices(w http.ResponseWriter, r *http.Request, id string) {
 			}
 			writeError(w, status, err.Error())
 			return
+		}
+		if s.Relay != nil {
+			dev := core.DeviceID(deviceID)
+			s.Relay.DisconnectDevice(dev)
+			s.relayMu.Lock()
+			for key, ticket := range s.relayPairs {
+				if ticket.Source == dev || ticket.Target == dev {
+					delete(s.relayPairs, key)
+				}
+			}
+			s.relayMu.Unlock()
 		}
 		w.WriteHeader(http.StatusNoContent)
 	default:

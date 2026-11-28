@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/private-radminlan/lanmesh/core"
+	"github.com/private-radminlan/lanmesh/internal/filelock"
 )
 
 type leaseRecord struct {
@@ -92,6 +93,27 @@ type Store struct {
 	leases        map[string]leaseRecord
 	services      map[string]serviceRecord
 	now           func() time.Time
+	committed     []byte
+	lock          *filelock.Lock
+	lastRenewAt   time.Time
+	renewDirty    bool
+	renewInterval time.Duration
+}
+
+// AcquireProcessLock claims an exclusive OS-level lock adjacent to the FRP lease
+// state file so concurrent server instances cannot overwrite each other.
+func (s *Store) AcquireProcessLock() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lock != nil {
+		return nil
+	}
+	lock, err := filelock.Acquire(s.path + ".lock")
+	if err != nil {
+		return fmt.Errorf("FRP store single-writer lock %s: %w", s.path+".lock", err)
+	}
+	s.lock = lock
+	return nil
 }
 
 // NewStore opens a managed authorization store. A malformed or unsupported
@@ -161,6 +183,7 @@ func NewStore(options Options) (*Store, error) {
 		leases:        make(map[string]leaseRecord),
 		services:      make(map[string]serviceRecord),
 		now:           time.Now,
+		renewInterval: defaultRenewPersistInterval,
 	}
 	if err := store.load(); err != nil {
 		return nil, err
@@ -192,65 +215,66 @@ const (
 	maxLeaseRecordBytes       = 64 * 1024
 	maxDeviceLeasesBytes      = 512 * 1024
 	maxRetainedInactiveLeases = 512
+	defaultRenewPersistInterval = 10 * time.Second
 )
 
-func (s *Store) decodeStateFile(path string) (persistedState, int, error) {
+func (s *Store) decodeStateFile(path string) (persistedState, []byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return persistedState{}, 0, err
+		return persistedState{}, nil, err
 	}
 	if len(data) > maxPersistedLoadBytes {
-		return persistedState{}, len(data), fmt.Errorf("%w: FRP lease state exceeds size limit", ErrInvalid)
+		return persistedState{}, data, fmt.Errorf("%w: FRP lease state exceeds size limit", ErrInvalid)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var state persistedState
 	if err := decoder.Decode(&state); err != nil {
-		return persistedState{}, len(data), fmt.Errorf("decode FRP lease state: %w", err)
+		return persistedState{}, data, fmt.Errorf("decode FRP lease state: %w", err)
 	}
 	if err := ensureJSONEOF(decoder); err != nil {
-		return persistedState{}, len(data), fmt.Errorf("decode FRP lease state: %w", err)
+		return persistedState{}, data, fmt.Errorf("decode FRP lease state: %w", err)
 	}
 	if state.SchemaVersion != SchemaVersion {
-		return persistedState{}, len(data), fmt.Errorf("%w: unsupported FRP lease state schema", ErrInvalid)
+		return persistedState{}, data, fmt.Errorf("%w: unsupported FRP lease state schema", ErrInvalid)
 	}
 	if len(state.Leases) > MaxPersistedLeaseRecords {
-		return persistedState{}, len(data), fmt.Errorf("%w: too many persisted FRP leases", ErrInvalid)
+		return persistedState{}, data, fmt.Errorf("%w: too many persisted FRP leases", ErrInvalid)
 	}
 	seenLeases := make(map[string]struct{}, len(state.Leases))
 	for _, record := range state.Leases {
 		if err := s.validateLoadedRecord(record); err != nil {
-			return persistedState{}, len(data), fmt.Errorf("invalid persisted FRP lease %q: %w", record.ID, err)
+			return persistedState{}, data, fmt.Errorf("invalid persisted FRP lease %q: %w", record.ID, err)
 		}
 		if _, exists := seenLeases[record.ID]; exists {
-			return persistedState{}, len(data), fmt.Errorf("%w: duplicate persisted lease id", ErrInvalid)
+			return persistedState{}, data, fmt.Errorf("%w: duplicate persisted lease id", ErrInvalid)
 		}
 		seenLeases[record.ID] = struct{}{}
 	}
 	if len(state.Services) > MaxPersistedServiceRecords {
-		return persistedState{}, len(data), fmt.Errorf("%w: too many persisted FRP services", ErrInvalid)
+		return persistedState{}, data, fmt.Errorf("%w: too many persisted FRP services", ErrInvalid)
 	}
 	seenServices := make(map[string]struct{}, len(state.Services))
 	for _, service := range state.Services {
 		if err := validateServiceRecord(service); err != nil {
-			return persistedState{}, len(data), fmt.Errorf("invalid persisted FRP service %q: %w", service.ID, err)
+			return persistedState{}, data, fmt.Errorf("invalid persisted FRP service %q: %w", service.ID, err)
 		}
 		if service.ServerID != s.serverID {
-			return persistedState{}, len(data), fmt.Errorf("%w: service authorization belongs to a different server", ErrUnauthorized)
+			return persistedState{}, data, fmt.Errorf("%w: service authorization belongs to a different server", ErrUnauthorized)
 		}
 		if _, exists := seenServices[service.ID]; exists {
-			return persistedState{}, len(data), fmt.Errorf("%w: duplicate persisted service id", ErrInvalid)
+			return persistedState{}, data, fmt.Errorf("%w: duplicate persisted service id", ErrInvalid)
 		}
 		seenServices[service.ID] = struct{}{}
 	}
-	return state, len(data), nil
+	return state, data, nil
 }
 
 func (s *Store) load() error {
 	recoveredFromBackup := false
-	state, rawSize, err := s.decodeStateFile(s.path)
+	state, rawBytes, err := s.decodeStateFile(s.path)
 	if err != nil {
-		bakState, bakSize, bakErr := s.decodeStateFile(s.path + ".bak")
+		bakState, bakBytes, bakErr := s.decodeStateFile(s.path + ".bak")
 		if bakErr != nil {
 			if errors.Is(err, os.ErrNotExist) && errors.Is(bakErr, os.ErrNotExist) {
 				return nil
@@ -260,8 +284,13 @@ func (s *Store) load() error {
 			}
 			return fmt.Errorf("read FRP lease state: %w", err)
 		}
-		state, rawSize, recoveredFromBackup = bakState, bakSize, true
+		if !errors.Is(err, os.ErrNotExist) {
+			corruptPath := fmt.Sprintf("%s.corrupt.%d", s.path, s.now().UTC().Unix())
+			_ = os.Rename(s.path, corruptPath)
+		}
+		state, rawBytes, recoveredFromBackup = bakState, bakBytes, true
 	}
+	s.committed = append([]byte(nil), rawBytes...)
 	for _, record := range state.Leases {
 		if record.Proxies == nil {
 			record.Proxies = make(map[string]string)
@@ -271,7 +300,7 @@ func (s *Store) load() error {
 	for _, service := range state.Services {
 		s.services[service.ID] = service
 	}
-	oversized := rawSize > maxPersistedStateBytes
+	oversized := len(rawBytes) > maxPersistedStateBytes
 	if oversized {
 		s.pruneLocked(s.now().UTC())
 	}
@@ -487,21 +516,25 @@ func (s *Store) persistLockedWithBackup(backup bool) error {
 			return err
 		}
 	}
-	return writeAtomicStateFile(s.path, payload)
+	if err := writeAtomicStateFile(s.path, payload); err != nil {
+		return err
+	}
+	s.committed = append([]byte(nil), payload...)
+	s.renewDirty = false
+	s.lastRenewAt = s.now().UTC()
+	return nil
 }
 
 func (s *Store) writeBackupLocked() error {
-	existing, err := os.ReadFile(s.path)
-	if errors.Is(err, os.ErrNotExist) {
+	if len(s.committed) == 0 || len(s.committed) > maxPersistedLoadBytes {
 		return nil
 	}
-	if err != nil {
-		return fmt.Errorf("read current FRP lease state for backup: %w", err)
-	}
-	if len(existing) == 0 || len(existing) > maxPersistedLoadBytes {
+	if _, err := os.Stat(s.path); errors.Is(err, os.ErrNotExist) {
 		return nil
+	} else if err != nil {
+		return fmt.Errorf("stat current FRP lease state for backup: %w", err)
 	}
-	return writeAtomicStateFile(s.path+".bak", existing)
+	return writeAtomicStateFile(s.path+".bak", s.committed)
 }
 
 func writeAtomicStateFile(target string, payload []byte) error {
@@ -1277,11 +1310,38 @@ func (s *Store) Renew(leaseID, networkID, deviceID string) (LeaseResponse, error
 	record.ExpiresAt = nextExpiry
 	record.LastSeen = now
 	s.leases[leaseID] = record
+	if s.renewInterval > 0 && !s.lastRenewAt.IsZero() && now.Sub(s.lastRenewAt) < s.renewInterval {
+		s.renewDirty = true
+		return LeaseResponse{LeaseID: record.ID, ExpiresAt: record.ExpiresAt, Rules: append([]Rule(nil), record.Rules...)}, nil
+	}
 	if err := s.persistLocked(); err != nil {
 		s.leases[leaseID] = original
 		return LeaseResponse{}, err
 	}
 	return LeaseResponse{LeaseID: record.ID, ExpiresAt: record.ExpiresAt, Rules: append([]Rule(nil), record.Rules...)}, nil
+}
+
+// Flush persists any deferred high-frequency lease renewals to disk.
+func (s *Store) Flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.renewDirty {
+		return nil
+	}
+	return s.persistLocked()
+}
+
+// Close flushes pending deferred state and releases any process lock before shutdown.
+func (s *Store) Close() error {
+	s.mu.Lock()
+	var flushErr error
+	if s.renewDirty {
+		flushErr = s.persistLocked()
+	}
+	lock := s.lock
+	s.lock = nil
+	s.mu.Unlock()
+	return errors.Join(flushErr, lock.Release())
 }
 
 func validateSessionIdentity(user, runID string) error {

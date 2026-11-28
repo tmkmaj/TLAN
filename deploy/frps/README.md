@@ -42,8 +42,13 @@ WSS 使用独立的回环 FRPS 实例，主 FRPS 始终保持 TLS-only：
 
 - `frps.toml`：`0.0.0.0:7000`，`transport.tls.force = true`。
 - `frps-wss.toml`：仅 `127.0.0.1:7001`，`transport.tls.force = false`，只允许 Caddy 回源。
-- Caddy 在公网 `8444/TCP` 终止客户端 TLS，再把 WebSocket 转发到 `127.0.0.1:7001`。
-- 客户端仍使用 `protocol = "wss"`、8444、正确 `serverName` 和可信 CA。
+- **端口隔离提示**：若与 `tlan-server` 主服务同机部署，`TCP 8444` 默认已用于 TLAN Web 管理控制台（`127.0.0.1:8081`）。因此请为 FRPS WSS 分配独立的公网端口（例如 `9443/TCP`），并在 Caddy 中手工配置反向代理到 `127.0.0.1:7001`：
+  ```caddyfile
+  frp.example.com:9443 {
+      reverse_proxy 127.0.0.1:7001
+  }
+  ```
+- 客户端使用 `protocol = "wss"`、对应公网端口（如 `9443`）、正确 `serverName` 和可信 CA。
 
 主实例和 WSS 实例使用不同 vhost/TCPMUX 端口，避免同一主机上的监听冲突。
 两个实例的 subdomain 根均为 `frp.example.com`。
@@ -62,7 +67,7 @@ WSS 使用独立的回环 FRPS 实例，主 FRPS 始终保持 TLS-only：
 | TCP 18082 | WSS FRPS | HTTP vhost | 是 |
 | TCP 18444 | WSS FRPS | HTTPS vhost | 是 |
 | TCP 18083 | WSS FRPS | TCPMUX HTTP CONNECT | 是 |
-| TCP 8444 | Caddy | 公网 WSS 入口 | 是，由主服务安装器放行 |
+| TCP 9443（示例） | Caddy（自配） | 公网 WSS 入口（避开 TLAN 管理端口 `8444`） | 是，需手动配置 Caddy 与防火墙 |
 | TCP/UDP 60000-61000 | 两个 FRPS 实例 | 示例业务端口范围，与 `allowPorts` 一致 | 是 |
 
 `frp.example.com` 用于 subdomain 访问；例如规则子域为 `demo` 时，
@@ -74,10 +79,10 @@ HTTP 访问形式为 `http://demo.frp.example.com:18080`。使用泛域名或 `n
 不会关闭防火墙、刷新整个规则集或暴露回环端口 7001。使用 `--skip-firewall` 可跳过主机防火墙变更。
 自定义 iptables/nftables 和云安全组仍需管理员自行放行：
 
-- TCP 7000、18080-18083、18443-18444
+- TCP 7000、18080-18083、18443-18444（若启用 Caddy WSS 反向代理，另放行自定义公网 port 如 TCP 9443）
 - UDP 7002-7003
 - TCP/UDP 60000-61000
-- 若同时部署 TLAN 主服务，另有 TCP 80、8443、8444 和 UDP 3478
+- 若同时部署 TLAN 主服务，另有 TCP 80、8443、8444（Web 管理控制台）和 UDP 3478
 
 TCP 和 UDP 同号端口是独立协议；云安全组和主机防火墙需要分别按实际规则放行。
 不要把 FRPS dashboard 暴露到公网；本包默认不启用 dashboard。

@@ -230,3 +230,37 @@ func TestMemberCannotReenrollActiveDeviceWithoutToken(t *testing.T) {
 		t.Fatalf("authenticated re-enroll status = %d, want 201 (%s)", recAuth.Code, recAuth.Body.String())
 	}
 }
+
+func TestEnrollIdempotencyKeyRecoversDroppedResponseWithout409(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnsurePrivateNetwork("test", "passcode-test", "10.245.0.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := clientidentity.LoadOrCreate(filepath.Join(t.TempDir(), "id.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &Server{Store: store, AdminToken: "admin"}
+	server := httptest.NewServer(service.Handler())
+	defer server.Close()
+
+	key := clientapi.NewIdempotencyKey()
+	first, err := clientapi.New(server.URL, "").EnrollWithIdempotencyKey("passcode-test", identity.RegisterRequest(), identity.PrivateKey, key)
+	if err != nil {
+		t.Fatalf("initial enroll failed: %v", err)
+	}
+	retry, err := clientapi.New(server.URL, "").EnrollWithIdempotencyKey("passcode-test", identity.RegisterRequest(), identity.PrivateKey, key)
+	if err != nil {
+		t.Fatalf("idempotent enroll retry failed: %v", err)
+	}
+	if retry.Token != first.Token || retry.Member.VirtualIP != first.Member.VirtualIP {
+		t.Fatalf("idempotent retry returned different membership: first=%+v retry=%+v", first, retry)
+	}
+	// Wrong code must return 401 rather than leaking device enrollment state via 409.
+	if _, err := clientapi.New(server.URL, "").EnrollWithIdempotencyKey("wrong-code", identity.RegisterRequest(), identity.PrivateKey, key); err == nil || !strings.Contains(err.Error(), "invalid network password") {
+		t.Fatalf("wrong join code err = %v, want invalid network password", err)
+	}
+}

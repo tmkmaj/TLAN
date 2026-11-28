@@ -63,6 +63,9 @@ type adminConsole struct {
 	auth          *adminAuth
 	listenAddress string
 	apiToken      string
+	publicHost    string
+	publicOrigin  string
+	publicSecure  bool
 }
 
 type adminAPIError struct {
@@ -82,8 +85,24 @@ func (s *Server) AdminHandler(adminToken string, secure bool) http.Handler {
 }
 
 func (s *Server) AdminHandlerForListen(adminToken string, secure bool, listenAddress string) http.Handler {
-	console := &adminConsole{server: s, auth: newAdminAuth(adminToken, secure), listenAddress: strings.TrimSpace(listenAddress)}
-	console.apiToken = adminToken
+	return s.AdminHandlerWithOptions(adminToken, secure, listenAddress, "")
+}
+
+func (s *Server) AdminHandlerWithOptions(adminToken string, secure bool, listenAddress, publicURL string) http.Handler {
+	console := &adminConsole{
+		server:        s,
+		auth:          newAdminAuth(adminToken, secure),
+		listenAddress: strings.TrimSpace(listenAddress),
+		apiToken:      adminToken,
+	}
+	if raw := strings.TrimSpace(publicURL); raw != "" {
+		if parsed, err := url.Parse(raw); err == nil && parsed.Host != "" &&
+			(strings.EqualFold(parsed.Scheme, "http") || strings.EqualFold(parsed.Scheme, "https")) {
+			console.publicHost = normalizeAdminHostPort(parsed.Host, strings.ToLower(parsed.Scheme))
+			console.publicOrigin = strings.ToLower(parsed.Scheme) + "://" + console.publicHost
+			console.publicSecure = strings.EqualFold(parsed.Scheme, "https")
+		}
+	}
 	return http.HandlerFunc(console.serveHTTP)
 }
 
@@ -103,18 +122,19 @@ func (c *adminConsole) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		writeAdminFailure(w, http.StatusForbidden, requestID, "FORBIDDEN", "请求来源不被允许")
 		return
 	}
+	cookieSecure := c.auth.secure || c.isPublicHTTPSRequest(r)
 	switch {
 	case r.URL.Path == "/admin" || r.URL.Path == "/admin/":
 		_, csrf, ok := c.auth.authorize(r)
 		if !ok {
-			writeAdminPage(w, false, "", !c.auth.secure)
+			writeAdminPage(w, false, "", !cookieSecure)
 			return
 		}
-		writeAdminPage(w, true, csrf, !c.auth.secure)
+		writeAdminPage(w, true, csrf, !cookieSecure)
 	case r.URL.Path == "/admin/login":
-		c.auth.login(w, r)
+		c.auth.loginWithSecure(w, r, cookieSecure)
 	case r.URL.Path == "/admin/logout":
-		c.auth.logout(w, r)
+		c.auth.logoutWithSecure(w, r, cookieSecure)
 	case r.URL.Path == "/metrics":
 		token := r.Header.Get("X-Admin-Token")
 		if token == "" {
@@ -147,6 +167,9 @@ func (c *adminConsole) serveHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *adminConsole) allowedHost(r *http.Request) bool {
+	if c.isPublicHost(r.Host) {
+		return true
+	}
 	if c.listenAddress == "" {
 		return true
 	}
@@ -179,6 +202,43 @@ func (c *adminConsole) allowedHost(r *http.Request) bool {
 	return false
 }
 
+func (c *adminConsole) isPublicHost(rawHost string) bool {
+	if c.publicHost == "" {
+		return false
+	}
+	scheme := "http"
+	if c.publicSecure {
+		scheme = "https"
+	}
+	return strings.EqualFold(normalizeAdminHostPort(rawHost, scheme), c.publicHost)
+}
+
+func (c *adminConsole) isPublicHTTPSRequest(r *http.Request) bool {
+	return c.publicSecure && c.isPublicHost(r.Host)
+}
+
+func normalizeAdminHostPort(hostPort, scheme string) string {
+	hostPort = strings.TrimSpace(hostPort)
+	host, port, err := net.SplitHostPort(hostPort)
+	if err != nil {
+		host = normalizeAdminHost(hostPort)
+		if strings.EqualFold(scheme, "https") {
+			port = "443"
+		} else if strings.EqualFold(scheme, "http") {
+			port = "80"
+		}
+	} else {
+		host = normalizeAdminHost(host)
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		return strings.ToLower(host) + ":" + port
+	}
+	return strings.ToLower(host)
+}
+
 func normalizeAdminHost(host string) string {
 	return strings.TrimSuffix(strings.Trim(strings.TrimSpace(host), "[]"), ".")
 }
@@ -206,6 +266,10 @@ func (c *adminConsole) allowedOrigin(r *http.Request) bool {
 	}
 	if parsed.RawQuery != "" || parsed.Fragment != "" {
 		return false
+	}
+	if c.publicOrigin != "" && c.isPublicHost(r.Host) {
+		parsedOrigin := strings.ToLower(parsed.Scheme) + "://" + normalizeAdminHostPort(parsed.Host, strings.ToLower(parsed.Scheme))
+		return parsedOrigin == c.publicOrigin
 	}
 	scheme := "http"
 	if r.TLS != nil {

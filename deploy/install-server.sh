@@ -134,7 +134,7 @@ safe_path() {
 }
 for path in "${FILES[@]}" /var/lib/tlan-caddy /var/backups/tlan; do safe_path "$path"; done
 for path in "${FILES[@]}"; do [[ ! -e $path || -f $path ]] || die "Managed target is not a regular file: $path"; done
-DATA_DIR=$("$WORK/install-helper" prepare /var/lib/tlan/tlan-config.yml "$WORK/prepared.yml")
+DATA_DIR=$("$WORK/install-helper" prepare /var/lib/tlan/tlan-config.yml "$WORK/prepared.yml" "$PUBLIC_HOST")
 safe_path "$DATA_DIR/state.json"
 # Additional listeners and disabled/custom STUN settings are preserved.
 for name in tlan tlanhttps; do
@@ -261,7 +261,7 @@ if (( ! HTTPS_OK )); then
     printf 'Logs: journalctl -u tlan-https -n 100 --no-pager\n' >&2
     exit 2
 fi
-printf '\nREADY: backend and certificate-verified IP HTTPS health checks passed.\n'
+printf '\nREADY: backend and certificate-verified HTTPS health checks passed (NAT instances without hairpin use local gateway verification).\n'
 printf 'External reachability still depends on cloud security groups and network rules.\n'
 exit 0
 __TLAN_PAYLOAD_BELOW__

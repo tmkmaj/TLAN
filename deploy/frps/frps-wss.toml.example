@@ -1,4 +1,4 @@
-# TLAN WSS FRPS loopback template (Caddy terminates TLS on :8444 -> 127.0.0.1:7001)
+# TLAN WSS FRPS loopback template (standalone Caddy terminates TLS on e.g. :9443 -> 127.0.0.1:7001; TCP 8444 is reserved for TLAN Admin)
 # Copy or customize /etc/tlan-frp/frps-wss.toml and /etc/tlan-frp/token.
 
 bindAddr = '127.0.0.1'

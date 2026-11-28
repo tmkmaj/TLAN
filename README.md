@@ -61,7 +61,7 @@ bash install.sh --help
 | 协议 / 端口 | 用途 | 备注 |
 | --- | --- | --- |
 | `TCP 8443` | 控制面与中继 HTTPS 入口（Caddy） | 客户端默认连接端口 |
-| `TCP 8444` | Web 管理控制台 HTTPS 入口（Caddy） | 访问 `https://<服务器地址>:8444/admin` |
+| `TCP 8444` | Web 管理控制台 HTTPS 入口（Caddy） | 访问 `https://<服务器地址>:8444/admin`（安装器默认写入 `server.admin_public_url` 以放行反代 Host/Origin 与 `Secure` Cookie） |
 | `TCP 80` | 域名模式 Let's Encrypt 证书申请/续期 | 使用域名 + Caddy 时需要 |
 | `UDP 3478` | STUN UDP 探测与 NAT 穿透 | 用于测速与 P2P 直连打洞 |
 
@@ -110,18 +110,18 @@ sudo systemctl restart tlan
 ```
 
 构建产物位于：
-- 单文件 Windows 安装包（推荐）：`dist/TLAN-Setup-v1.3.1-windows-amd64.exe`
+- 单文件 Windows 安装包（推荐）：`dist/TLAN-Setup-v1.4.0-windows-amd64.exe`
   - 支持自定义安装目录，自动将 `TLAN.exe` 与 `wintun.dll`、`frpc.exe` 整合安装
   - 自动创建开始菜单快捷方式（出现在 Windows 开始菜单 **最近添加** 与 **所有应用列表**）及系统 **应用和功能** 卸载项（`TLAN-Uninstall.exe`）
   - 安装过程可直接勾选 **开机自动启动**，与客户端设置保持同步
 - 绿色免安装目录：`dist/windows/TLAN.exe`（附带 `wintun.dll`、`frpc.exe`、`tlan-icon.png`）
-- 绿色压缩发布包：`dist/TLAN-client-v1.3.1-windows-amd64.zip`
+- 绿色压缩发布包：`dist/TLAN-client-v1.4.0-windows-amd64.zip`
 
 > **单实例机制**：当 TLAN 已在后台或托盘运行时，再次双击启动 `TLAN.exe` 会自动唤起并前置已有窗口，不会重复打开多个实例。
 
 ---
 
-## 版本管理与兼容校验规则（v1.3.1）
+## 版本管理与兼容校验规则（v1.4.0）
 
 TLAN 采用 **`大版本.中版本.小版本`（`Major.Minor.Patch`）** 三段式版本号规范：
 
@@ -165,6 +165,7 @@ TLAN 采用 **`大版本.中版本.小版本`（`Major.Minor.Patch`）** 三段�
 │   ├── platform/        # Windows Wintun / Linux TAP 适配与防火墙工具
 │   └── storage/         # 成员、网段与状态存储
 ├── deploy/              # Caddyfile、systemd 单元、FRPS 部署模板
+├── docs/                # Linux 部署与 FRPS 参考文档
 └── install.sh           # Linux 一键安装脚本
 ```
 

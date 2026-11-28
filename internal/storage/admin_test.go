@@ -176,3 +176,32 @@ func TestEnrollPrivateUpdatesCustomDisplayName(t *testing.T) {
 		t.Fatalf("listed devices after reenroll rename = %+v, err=%v", devices, err)
 	}
 }
+
+func TestEnrollPrivateRejectsControlAndFormatCharactersInDisplayName(t *testing.T) {
+	store, network, member := adminStorageFixture(t)
+	for _, bad := range []string{"TLAN\x1b[31mPC\r\nL2", "TLAN-PC \u202e\u200b"} {
+		_, _, _, err := store.EnrollPrivate(core.RegisterDeviceRequest{
+			DeviceID:           "device-control-name",
+			DisplayName:        bad,
+			WireGuardPublicKey: adminTestKey(11),
+		}, "test-join-code")
+		if err == nil {
+			t.Fatalf("enrollment with disallowed display name %q succeeded", bad)
+		}
+		_, _, _, err = store.EnrollPrivate(core.RegisterDeviceRequest{
+			DeviceID:           core.DeviceID(member.ID),
+			DisplayName:        bad,
+			WireGuardPublicKey: member.PublicKey,
+		}, "test-join-code")
+		if err == nil {
+			t.Fatalf("reenrollment with disallowed display name %q succeeded", bad)
+		}
+	}
+	devices, listErr := store.ListDevices(network.ID)
+	if listErr != nil {
+		t.Fatal(listErr)
+	}
+	if len(devices) != 1 || devices[0].Name != member.Name {
+		t.Fatalf("devices mutated after rejected enrollments = %+v", devices)
+	}
+}

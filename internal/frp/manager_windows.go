@@ -1919,6 +1919,9 @@ func (m *Manager) startInstanceOnce(ctx context.Context, cfg Config, token strin
 	if err != nil {
 		return nil, withCleanupErrors(err, os.RemoveAll(dir))
 	}
+	if guard.udp != nil && process != nil && process.PID != 0 {
+		guard.udp.SetAllowedPID(process.PID)
+	}
 	inst := &managedInstance{
 		dir: dir, generation: generation, configPath: configPath, tokenPath: tokenPath, adminPort: adminPort,
 		adminUser: DefaultAdminUser, adminPassword: adminPassword, config: cfg,

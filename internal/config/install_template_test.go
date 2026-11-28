@@ -32,6 +32,7 @@ func TestInstallShConfigTemplateMatchesSchema(t *testing.T) {
 		"${control_listen}", "127.0.0.1:8080",
 		"${STUN_PORT}", "3478",
 		"${ADMIN_PORT}", "8081",
+		"${admin_public_url}", "https://203.0.113.10:8444",
 		"${DATA_DIR}", "/var/lib/tlan",
 		"${ADMIN_TOKEN}", "admin-secret-123456",
 	)

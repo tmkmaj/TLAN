@@ -60,6 +60,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if err := store.AcquireProcessLock(); err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := store.Close(); closeErr != nil {
+			slog.Warn("release state store lock failed", "error", closeErr)
+		}
+	}()
 	if cfg.Network.JoinCode != "" {
 		n, err := store.EnsurePrivateNetwork(cfg.Network.Name, cfg.Network.JoinCode, cfg.Network.CIDR)
 		if err != nil {
@@ -84,6 +92,14 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("open managed FRP authorization store: %w", err)
 		}
+		if err := frpStore.AcquireProcessLock(); err != nil {
+			return fmt.Errorf("lock managed FRP authorization store: %w", err)
+		}
+		defer func() {
+			if frpStore != nil {
+				_ = frpStore.Close()
+			}
+		}()
 		pluginListener, err := net.Listen("tcp", cfg.FRP.PluginListen)
 		if err != nil {
 			return fmt.Errorf("listen for managed FRP plugin: %w", err)
@@ -199,7 +215,7 @@ func run() error {
 	var adminDone <-chan error
 	if adminNet != nil {
 		adminServer = &http.Server{
-			Handler:           service.AdminHandlerForListen(cfg.Security.AdminToken, adminTLS, cfg.Server.AdminListen),
+			Handler:           service.AdminHandlerWithOptions(cfg.Security.AdminToken, adminTLS, cfg.Server.AdminListen, cfg.Server.AdminPublicURL),
 			ReadHeaderTimeout: 10 * time.Second,
 			ReadTimeout:       30 * time.Second,
 			IdleTimeout:       90 * time.Second,
@@ -262,6 +278,16 @@ func run() error {
 	drainCtx, drainCancel := context.WithTimeout(context.Background(), gracefulRelayDrainTimeout)
 	defer drainCancel()
 	waitRelayDrain(drainCtx, relay)
+	if frpStore != nil {
+		err := frpStore.Close()
+		frpStore = nil
+		if err != nil {
+			slog.Error("flush managed FRP authorization store failed", "error", err)
+			if runErr == nil {
+				runErr = err
+			}
+		}
+	}
 	return runErr
 }
 

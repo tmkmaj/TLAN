@@ -263,6 +263,37 @@ func TestAdminAllowedHostAndOrigin(t *testing.T) {
 	}
 }
 
+func TestAdminPublicURLAllowsProxyHostOriginAndSetsSecureCookie(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := (&Server{Store: store, AdminToken: "test-admin-token"}).AdminHandlerWithOptions("test-admin-token", false, "127.0.0.1:8081", "https://203.0.113.10:8444")
+
+	req := httptest.NewRequest(http.MethodGet, "/admin", nil)
+	req.Host = "203.0.113.10:8444"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("proxied /admin status = %d, want 200", rec.Code)
+	}
+
+	loginBody := strings.NewReader(`{"token":"test-admin-token"}`)
+	loginReq := httptest.NewRequest(http.MethodPost, "/admin/login", loginBody)
+	loginReq.Host = "203.0.113.10:8444"
+	loginReq.Header.Set("Origin", "https://203.0.113.10:8444")
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRec := httptest.NewRecorder()
+	handler.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("proxied HTTPS login status = %d, want 200 (%s)", loginRec.Code, loginRec.Body.String())
+	}
+	cookies := loginRec.Result().Cookies()
+	if len(cookies) == 0 || !cookies[0].Secure {
+		t.Fatalf("expected Secure cookie for public HTTPS admin URL, got %+v", cookies)
+	}
+}
+
 func TestAdminPageDoesNotLeakToken(t *testing.T) {
 	server, _, _, _, _, _ := adminAPIFixture(t)
 	defer server.Close()

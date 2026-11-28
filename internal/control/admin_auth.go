@@ -130,6 +130,10 @@ func (a *adminAuth) resetLoginFailures(r *http.Request) {
 }
 
 func (a *adminAuth) login(w http.ResponseWriter, r *http.Request) {
+	a.loginWithSecure(w, r, a.secure)
+}
+
+func (a *adminAuth) loginWithSecure(w http.ResponseWriter, r *http.Request, secure bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -186,12 +190,16 @@ func (a *adminAuth) login(w http.ResponseWriter, r *http.Request) {
 	a.resetLoginFailures(r)
 	http.SetCookie(w, &http.Cookie{
 		Name: adminSessionCookie, Value: sessionID, Path: "/", MaxAge: int(adminSessionTTL.Seconds()),
-		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteStrictMode,
+		HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode,
 	})
 	writeJSON(w, http.StatusOK, map[string]string{"csrf_token": csrf})
 }
 
 func (a *adminAuth) logout(w http.ResponseWriter, r *http.Request) {
+	a.logoutWithSecure(w, r, a.secure)
+}
+
+func (a *adminAuth) logoutWithSecure(w http.ResponseWriter, r *http.Request, secure bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -202,7 +210,7 @@ func (a *adminAuth) logout(w http.ResponseWriter, r *http.Request) {
 		delete(a.sessions, adminSessionKey(cookie.Value))
 		a.mu.Unlock()
 	}
-	http.SetCookie(w, &http.Cookie{Name: adminSessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: adminSessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode})
 	w.WriteHeader(http.StatusNoContent)
 }
 

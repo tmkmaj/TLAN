@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/private-radminlan/lanmesh/core"
+	"github.com/private-radminlan/lanmesh/internal/filelock"
 )
 
 var ErrNotFound = errors.New("not found")
@@ -124,8 +125,34 @@ type Store struct {
 	path                 string
 	data                 State
 	committed            []byte
+	lock                 *filelock.Lock
 	lastHeartbeatPersist time.Time
 	lastVersionPersist   map[string]time.Time
+}
+
+// AcquireProcessLock claims an exclusive OS-level lock adjacent to the state
+// file so only one TLAN server process writes this data directory at a time.
+func (s *Store) AcquireProcessLock() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lock != nil {
+		return nil
+	}
+	lock, err := filelock.Acquire(s.path + ".lock")
+	if err != nil {
+		return fmt.Errorf("storage single-writer lock %s: %w", s.path+".lock", err)
+	}
+	s.lock = lock
+	return nil
+}
+
+// Close releases the process-level single-writer lock if held.
+func (s *Store) Close() error {
+	s.mu.Lock()
+	lock := s.lock
+	s.lock = nil
+	s.mu.Unlock()
+	return lock.Release()
 }
 
 func (s *Store) CreateNetwork(name, password, cidr string) (NetworkSummary, error) {
@@ -330,9 +357,13 @@ func (s *Store) ListDevicesWithBlocked(networkID string, includeBlocked bool) ([
 	return items, nil
 }
 
+func isDisallowedNameRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+}
+
 func validateMemberName(name string) (string, error) {
 	name = strings.TrimSpace(name)
-	if name == "" || len([]byte(name)) > 128 || strings.ContainsFunc(name, unicode.IsControl) {
+	if name == "" || len([]byte(name)) > 128 || strings.ContainsFunc(name, isDisallowedNameRune) {
 		return "", errors.New("member name must contain 1-128 non-control characters")
 	}
 	return name, nil
@@ -340,7 +371,7 @@ func validateMemberName(name string) (string, error) {
 
 func ValidateNetworkName(name string) (string, error) {
 	name = strings.TrimSpace(name)
-	if name == "" || len([]rune(name)) > 64 || strings.ContainsFunc(name, unicode.IsControl) {
+	if name == "" || len([]rune(name)) > 64 || strings.ContainsFunc(name, isDisallowedNameRune) {
 		return "", errors.New("network name must contain 1-64 non-control characters")
 	}
 	return name, nil

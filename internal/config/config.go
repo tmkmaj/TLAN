@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -41,6 +42,7 @@ type NetworkConfig struct {
 
 type ServerConfig struct {
 	AdminListen            string `yaml:"admin_listen,omitempty"`
+	AdminPublicURL         string `yaml:"admin_public_url,omitempty"`
 	AdminTLSCert           string `yaml:"admin_tls_cert,omitempty"`
 	AdminTLSKey            string `yaml:"admin_tls_key,omitempty"`
 	AdminAllowInsecureHTTP bool   `yaml:"admin_allow_insecure_http"`
@@ -311,6 +313,9 @@ func (c Config) Validate() error {
 		if err := validateHostPort("server.admin_listen", c.Server.AdminListen); err != nil {
 			return err
 		}
+	}
+	if err := validateAdminPublicURL(c.Server.AdminPublicURL); err != nil {
+		return err
 	}
 	if (c.Server.AdminTLSCert == "") != (c.Server.AdminTLSKey == "") {
 		return errors.New("server.admin_tls_cert and server.admin_tls_key must be set together")
@@ -759,6 +764,27 @@ func validatePrivateCIDR(value string) error {
 	allowed := prefix.Overlaps(netip.MustParsePrefix("10.0.0.0/8")) || prefix.Overlaps(netip.MustParsePrefix("100.64.0.0/10"))
 	if !prefix.Addr().Is4() || prefix.Bits() > 30 || !allowed {
 		return errors.New("must be an IPv4 /30 or larger prefix inside 10.0.0.0/8 or 100.64.0.0/10")
+	}
+	return nil
+}
+
+func validateAdminPublicURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.User != nil || (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return errors.New("server.admin_public_url must be a bare http(s)://host[:port] URL")
+	}
+	if !strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https") {
+		return errors.New("server.admin_public_url scheme must be http or https")
+	}
+	if port := parsed.Port(); port != "" {
+		number, convErr := strconv.Atoi(port)
+		if convErr != nil || number < 1 || number > 65535 {
+			return errors.New("server.admin_public_url has an invalid port")
+		}
 	}
 	return nil
 }

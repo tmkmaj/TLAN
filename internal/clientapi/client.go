@@ -3,7 +3,9 @@ package clientapi
 import (
 	"bytes"
 	"context"
+	cryptorand "crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,9 +80,26 @@ type Membership struct {
 	ServerDisplay ServerDisplayConfig `json:"server_display,omitempty"`
 }
 
+// NewIdempotencyKey generates a URL-safe random token for idempotent enrollment retries.
+func NewIdempotencyKey() string {
+	var buf [16]byte
+	if _, err := cryptorand.Read(buf[:]); err != nil {
+		return ""
+	}
+	return "enr_" + hex.EncodeToString(buf[:])
+}
+
 func (c *Client) Enroll(code string, device core.RegisterDeviceRequest, privateKey string) (Membership, error) {
+	return c.EnrollWithIdempotencyKey(code, device, privateKey, NewIdempotencyKey())
+}
+
+func (c *Client) EnrollWithIdempotencyKey(code string, device core.RegisterDeviceRequest, privateKey, idempotencyKey string) (Membership, error) {
 	var sealed enrollment.Envelope
-	if err := c.request(http.MethodPost, "/api/v1/enroll", map[string]any{"code": code, "device": device}, &sealed); err != nil {
+	payload := map[string]any{"code": code, "device": device}
+	if strings.TrimSpace(idempotencyKey) != "" {
+		payload["idempotency_key"] = strings.TrimSpace(idempotencyKey)
+	}
+	if err := c.request(http.MethodPost, "/api/v1/enroll", payload, &sealed); err != nil {
 		return Membership{}, err
 	}
 	plain, err := enrollment.Open(privateKey, sealed)

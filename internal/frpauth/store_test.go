@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/private-radminlan/lanmesh/internal/filelock"
 )
 
 func testStore(t *testing.T) (*Store, *time.Time) {
@@ -939,5 +941,135 @@ func TestSubDomainHostValidationAndUnifiedConflictKeys(t *testing.T) {
 		{ID: "rule-2", ProxyName: "tlan_2", Type: "http", SubDomain: "app", BindPort: 8081},
 	}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("subdomain conflicting with custom domain err = %v, want ErrConflict", err)
+	}
+}
+
+func TestCorruptPrimaryDoesNotOverwriteValidBackupAndPreservesCorruptCopy(t *testing.T) {
+	store, _ := testStore(t)
+	lease1, err := store.Issue("net-a", "dev-a", "frps-managed-1", []Rule{
+		{ID: "rule-1", ProxyName: "tlan_1", Type: "tcp", RemotePort: 30001, BindPort: 8080},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an external or partial corruption of the primary file while running.
+	if err := os.WriteFile(store.path, []byte("{corrupted-on-disk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Subsequent writes must still back up the last known-good snapshot, never the corrupted file.
+	if err := store.Revoke(lease1.LeaseID, "net-a", "dev-a"); err != nil {
+		t.Fatal(err)
+	}
+	bakData, err := os.ReadFile(store.path + ".bak")
+	if err != nil {
+		t.Fatalf("read backup: %v", err)
+	}
+	if strings.Contains(string(bakData), "{corrupted-on-disk") {
+		t.Fatalf("corrupt primary overwrote backup file: %s", string(bakData))
+	}
+	// Now corrupt primary again and reopen; .bak recovery must rename the bad primary aside.
+	if err := os.WriteFile(store.path, []byte("{bad-again"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewStore(Options{
+		StatePath:      store.path,
+		ServerID:       "frps-managed-1",
+		CoreVersion:    "0.71.1",
+		AllowedPorts:   []PortRange{{Start: 30000, End: 30099}},
+		AllowedDomains: []string{"frp.example.com"},
+	})
+	if err != nil {
+		t.Fatalf("reopen from backup: %v", err)
+	}
+	if _, err := reopened.Status(lease1.LeaseID, "net-a", "dev-a"); err != nil {
+		t.Fatalf("lease1 missing after backup recovery: %v", err)
+	}
+	matches, err := filepath.Glob(store.path + ".corrupt.*")
+	if err != nil || len(matches) == 0 {
+		t.Fatalf("expected .corrupt.* forensic copy after recovery, matches=%v err=%v", matches, err)
+	}
+}
+
+func TestRenewCoalescesFrequentWritesAndFlushPersistsLatestExpiry(t *testing.T) {
+	store, clock := testStore(t)
+	lease, err := store.Issue("net-a", "dev-a", "frps-managed-1", testRules())
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeData, err := os.ReadFile(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	*clock = clock.Add(2 * time.Second)
+	renewed, err := store.Renew(lease.LeaseID, "net-a", "dev-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	duringData, err := os.ReadFile(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(duringData) != string(beforeData) {
+		t.Fatalf("expected rapid renew within coalesce interval to skip immediate disk rewrite")
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("store.Close: %v", err)
+	}
+	reopened, err := NewStore(Options{
+		StatePath:      store.path,
+		ServerID:       "frps-managed-1",
+		CoreVersion:    "0.71.1",
+		AllowedPorts:   []PortRange{{Start: 30000, End: 30099}},
+		AllowedDomains: []string{"frp.example.com"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened.now = store.now
+	status, err := reopened.Status(lease.LeaseID, "net-a", "dev-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !status.ExpiresAt.Equal(renewed.ExpiresAt) {
+		t.Fatalf("flushed expiry = %s, want %s", status.ExpiresAt, renewed.ExpiresAt)
+	}
+}
+
+func TestAcquireProcessLockPreventsConcurrentWriters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "frp-leases.json")
+	first, err := NewStore(Options{
+		StatePath:   path,
+		ServerID:    "frps-managed-1",
+		CoreVersion: "0.71.1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.AcquireProcessLock(); err != nil {
+		t.Fatalf("first AcquireProcessLock: %v", err)
+	}
+	t.Cleanup(func() { _ = first.Close() })
+
+	second, err := NewStore(Options{
+		StatePath:   path,
+		ServerID:    "frps-managed-1",
+		CoreVersion: "0.71.1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := second.AcquireProcessLock(); !errors.Is(err, filelock.ErrLocked) {
+		_ = second.Close()
+		t.Fatalf("second AcquireProcessLock = %v, want filelock.ErrLocked", err)
+	}
+
+	if err := first.Close(); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+	if err := second.AcquireProcessLock(); err != nil {
+		t.Fatalf("second AcquireProcessLock after first Close: %v", err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
 	}
 }

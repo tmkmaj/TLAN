@@ -34,4 +34,13 @@ func TestExplainLangEnglishAndRedaction(t *testing.T) {
 	if !strings.Contains(zh.Title, "暂时无法连接服务器") {
 		t.Fatalf("unexpected ZH title: %q", zh.Title)
 	}
+
+	alreadyZH := ExplainLang("zh", "加入网络", errors.New("409 conflict: device is already enrolled"))
+	if strings.Contains(alreadyZH.Message, "请重试") || !strings.Contains(alreadyZH.Message, "踢出") {
+		t.Fatalf("already-enrolled ZH message unexpected: %+v", alreadyZH)
+	}
+	alreadyEN := ExplainLang("en", "Join network", errors.New("409 conflict: device is already enrolled"))
+	if strings.Contains(strings.ToLower(alreadyEN.Message), "try again") || !strings.Contains(strings.ToLower(alreadyEN.Message), "kick") {
+		t.Fatalf("already-enrolled EN message unexpected: %+v", alreadyEN)
+	}
 }

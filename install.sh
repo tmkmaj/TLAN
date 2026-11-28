@@ -512,6 +512,11 @@ write_server_config() {
     control_listen="0.0.0.0:${CONTROL_PORT}"
   fi
 
+  local admin_public_url=""
+  if (( ! NO_CADDY )) && [[ -n "$PUBLIC_HOST" ]]; then
+    admin_public_url="https://${PUBLIC_HOST}:${ADMIN_HTTPS_PORT}"
+  fi
+
   local tmp_cfg
   tmp_cfg="$(mktemp "${DATA_DIR}/.tlan-config.XXXXXX")"
   cat >"$tmp_cfg" <<EOF
@@ -524,6 +529,7 @@ server:
   listen: "${control_listen}"
   stun_listen: ":${STUN_PORT}"
   admin_listen: "127.0.0.1:${ADMIN_PORT}"
+  admin_public_url: "${admin_public_url}"
   admin_tls_cert: ""
   admin_tls_key: ""
   admin_allow_insecure_http: false

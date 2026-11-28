@@ -34,6 +34,12 @@ try {
         $stagedHash = (Get-FileHash -Algorithm SHA256 ".tmp-build/server-installer-payload/$name").Hash
         if ((Get-FileHash -Algorithm SHA256 "$verify/$name").Hash -ne $stagedHash) { throw "Payload differs from build output: $name" }
     }
+    foreach ($opt in @('INSTALL-LINUX.md','IP-DEPLOYMENT.md')) {
+        if (Test-Path ".tmp-build/server-installer-payload/$opt") {
+            $stagedHash = (Get-FileHash -Algorithm SHA256 ".tmp-build/server-installer-payload/$opt").Hash
+            if ((Get-FileHash -Algorithm SHA256 "$verify/$opt").Hash -ne $stagedHash) { throw "Payload differs from build output: $opt" }
+        }
+    }
     foreach ($unit in @('tlan.service','tlan-https.service')) {
         $text = Get-Content -Raw "$verify/$unit"
         if ($text -match '(?m)^(StateDirectory|ReadWritePaths|AmbientCapabilities)=|^ProtectSystem=strict') { throw "Unit contains directives incompatible with systemd 219: $unit" }

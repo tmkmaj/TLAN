@@ -355,6 +355,32 @@ func (b *RelayBroker) SessionActive(ticket RelayTicket) bool {
 	return !session.closed && session.ticket.Valid(b.now()) && secureEqual(session.ticket.Secret, ticket.Secret)
 }
 
+// ExtendSession keeps an active relay session alive by advancing its expiration
+// up to now+ttl without shortening any existing longer lifetime.
+func (b *RelayBroker) ExtendSession(ticket RelayTicket, ttl time.Duration) (RelayTicket, bool) {
+	b.mu.Lock()
+	session, ok := b.sessions[ticket.SessionID]
+	b.mu.Unlock()
+	if !ok {
+		return RelayTicket{}, false
+	}
+	if ttl <= 0 || ttl > time.Hour {
+		ttl = defaultRelayTTL
+	}
+	now := b.now()
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.closed || !session.ticket.Valid(now) || !secureEqual(session.ticket.Secret, ticket.Secret) {
+		return RelayTicket{}, false
+	}
+	nextExpiry := now.Add(ttl)
+	if nextExpiry.After(session.ticket.ExpiresAt) {
+		session.ticket.ExpiresAt = nextExpiry
+	}
+	session.lastActivity = now
+	return session.ticket, true
+}
+
 func (b *RelayBroker) Attach(ticket RelayTicket, device core.DeviceID) (*RelayConnection, error) {
 	b.mu.Lock()
 	session, ok := b.sessions[ticket.SessionID]

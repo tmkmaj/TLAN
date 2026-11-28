@@ -66,8 +66,9 @@ type peerRoute struct {
 	slowRun int
 	fastRun int
 
-	relay       *network.StreamRelay
-	relayExpiry time.Time
+	relay          *network.StreamRelay
+	relaySessionID string
+	relayExpiry    time.Time
 
 	pathMu       sync.Mutex
 	reportedPath string
@@ -498,7 +499,24 @@ func (b *meshBind) hasRelay(ip netip.Addr, minRemaining time.Duration) bool {
 	r := b.routes[ip]
 	return r != nil && r.relay != nil && r.relay.WriteError() == nil && r.relayExpiry.After(time.Now().Add(minRemaining))
 }
-func (b *meshBind) attachRelay(ip netip.Addr, relay *network.StreamRelay, expiry time.Time) bool {
+
+func (b *meshBind) extendActiveRelay(ip netip.Addr, sessionID string, expiry time.Time) bool {
+	if sessionID == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	r := b.routes[ip]
+	if r == nil || r.relay == nil || r.relay.WriteError() != nil || r.relaySessionID != sessionID {
+		return false
+	}
+	if expiry.After(r.relayExpiry) {
+		r.relayExpiry = expiry
+	}
+	return r.relayExpiry.After(time.Now())
+}
+
+func (b *meshBind) attachRelay(ip netip.Addr, relay *network.StreamRelay, sessionID string, expiry time.Time) bool {
 	b.mu.Lock()
 	r := b.routes[ip]
 	if r == nil || b.udp == nil {
@@ -510,6 +528,7 @@ func (b *meshBind) attachRelay(ip netip.Addr, relay *network.StreamRelay, expiry
 		r.relay.Close()
 	}
 	r.relay = relay
+	r.relaySessionID = sessionID
 	r.relayExpiry = expiry
 	done, in := b.done, b.in
 	b.mu.Unlock()

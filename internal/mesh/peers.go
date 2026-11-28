@@ -143,6 +143,10 @@ func (e *Engine) ensureRelay(peer clientapi.Device, ip netip.Addr) {
 			e.setError(err)
 			return
 		}
+		if e.bind.extendActiveRelay(ip, ticket.SessionID, ticket.ExpiresAt) {
+			e.relayAttemptSucceeded(peer.ID)
+			return
+		}
 		ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
 		defer cancel()
 		relay, err := network.DialHTTPRelayWithRoots(ctx, e.options.API.BaseURL, e.options.API.Token, network.RelayTicket{SessionID: ticket.SessionID, Source: ticket.Source, Target: ticket.Target, Secret: ticket.Secret, ExpiresAt: ticket.ExpiresAt}, e.options.Identity.DeviceID, e.options.TrustedRoots)
@@ -151,7 +155,7 @@ func (e *Engine) ensureRelay(peer clientapi.Device, ip netip.Addr) {
 			e.setError(err)
 			return
 		}
-		if !e.bind.attachRelay(ip, relay, ticket.ExpiresAt) {
+		if !e.bind.attachRelay(ip, relay, ticket.SessionID, ticket.ExpiresAt) {
 			e.relayAttemptFailed(peer.ID, time.Now())
 			return
 		}

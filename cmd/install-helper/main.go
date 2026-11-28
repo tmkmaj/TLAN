@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -35,10 +36,14 @@ func run(args []string) error {
 	}
 	switch args[0] {
 	case "prepare":
-		if len(args) != 3 {
-			return errors.New("prepare SOURCE_CONFIG DESTINATION_CONFIG")
+		if len(args) != 3 && len(args) != 4 {
+			return errors.New("prepare SOURCE_CONFIG DESTINATION_CONFIG [PUBLIC_HOST]")
 		}
-		return prepare(args[1], args[2])
+		publicHost := ""
+		if len(args) == 4 {
+			publicHost = strings.TrimSpace(args[3])
+		}
+		return prepare(args[1], args[2], publicHost)
 	case "probe":
 		if len(args) != 3 && len(args) != 4 {
 			return errors.New("probe http|https SECONDS [ENDPOINT_HOST]")
@@ -80,7 +85,7 @@ func run(args []string) error {
 	return errors.New("unknown operation")
 }
 
-func prepare(source, destination string) error {
+func prepare(source, destination, publicHost string) error {
 	var cfg config.Config
 	var err error
 	if _, err = os.Stat(source); errors.Is(err, os.ErrNotExist) {
@@ -104,6 +109,9 @@ func prepare(source, destination string) error {
 	// Only move the control listener behind the bundled HTTPS proxy.
 	cfg.Server.Listen = "127.0.0.1:8080"
 	cfg.Server.TLSCert, cfg.Server.TLSKey = "", ""
+	if publicHost != "" {
+		cfg.Server.AdminPublicURL = "https://" + net.JoinHostPort(publicHost, "8444")
+	}
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
@@ -189,12 +197,21 @@ func probe(scheme string, timeout time.Duration, endpointHost string) error {
 			}
 		}
 	}
+	localAddrs := localInterfaceAddrs()
+	primaryDial, fallbackDial := resolveProbeDialTargets(endpointHost, port, localAddrs)
+	dialer := &net.Dialer{Timeout: 1500 * time.Millisecond}
+	fallbackDialer := &net.Dialer{Timeout: 3 * time.Second}
 	transport := &http.Transport{
 		TLSClientConfig: tlsCfg,
-		// Test the local gateway with the public IP certificate identity. No SNI
-		// override, proxy environment, or disabled certificate verification.
+		// Test the public endpoint first, falling back to loopback when an EIP
+		// sits behind hairpinless cloud NAT; TLS verification still checks
+		// endpointHost's certificate identity without skipping verification.
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port))
+			conn, err := dialer.DialContext(ctx, network, primaryDial)
+			if err == nil || fallbackDial == "" || fallbackDial == primaryDial {
+				return conn, err
+			}
+			return fallbackDialer.DialContext(ctx, network, fallbackDial)
 		},
 	}
 	defer transport.CloseIdleConnections()
@@ -223,6 +240,53 @@ func probe(scheme string, timeout time.Duration, endpointHost string) error {
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+func localInterfaceAddrs() []netip.Addr {
+	ifAddrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	addrs := make([]netip.Addr, 0, len(ifAddrs))
+	for _, raw := range ifAddrs {
+		var ip net.IP
+		switch v := raw.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		if ip == nil {
+			continue
+		}
+		if addr, ok := netip.AddrFromSlice(ip); ok {
+			addrs = append(addrs, addr.Unmap())
+		}
+	}
+	return addrs
+}
+
+func resolveProbeDialTargets(endpointHost, port string, localAddrs []netip.Addr) (primary, fallback string) {
+	loopback := net.JoinHostPort("127.0.0.1", port)
+	host := strings.TrimSpace(strings.Trim(endpointHost, "[]"))
+	if host == "" || strings.EqualFold(host, "localhost") {
+		return loopback, ""
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		if addr.IsLoopback() {
+			return net.JoinHostPort(addr.String(), port), ""
+		}
+		target := net.JoinHostPort(addr.String(), port)
+		for _, local := range localAddrs {
+			if local.Unmap() == addr {
+				return target, loopback
+			}
+		}
+		// Non-local public IP (e.g. cloud NAT EIP): try EIP first, fall back to local Caddy if hairpin is disabled.
+		return target, loopback
+	}
+	return net.JoinHostPort(host, port), loopback
 }
 
 func verifyELF(path string) error {

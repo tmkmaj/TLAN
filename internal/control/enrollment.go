@@ -1,6 +1,8 @@
 package control
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"net"
@@ -99,12 +101,18 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Code   string                     `json:"code"`
-		Device core.RegisterDeviceRequest `json:"device"`
+		Code           string                     `json:"code"`
+		Device         core.RegisterDeviceRequest `json:"device"`
+		IdempotencyKey string                     `json:"idempotency_key,omitempty"`
 	}
 	// Bound unauthenticated enrollment payload to 16 KiB before checking admin
 	// bypass so oversized requests cannot bypass rate-limiting.
 	if !decodeStrictJSONLimit(w, r, &req, 16<<10) {
+		return
+	}
+	idempotencyKey := strings.TrimSpace(req.IdempotencyKey)
+	if idempotencyKey != "" && !validIdempotencyKey(idempotencyKey) {
+		writeError(w, 400, "invalid idempotency_key")
 		return
 	}
 	admin := s.adminTokenMatches(req.Code)
@@ -130,6 +138,24 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	if err := req.Device.Validate(); err != nil {
 		writeError(w, 400, err.Error())
 		return
+	}
+	if !admin {
+		if err := s.Store.VerifyPrivateJoinCode(req.Code); err != nil {
+			status := http.StatusServiceUnavailable
+			if errors.Is(err, storage.ErrInvalidPassword) {
+				status = http.StatusUnauthorized
+			}
+			writeError(w, status, err.Error())
+			return
+		}
+	}
+	if idempotencyKey != "" {
+		if cached, ok := s.lookupCachedEnrollment(req.Device.DeviceID.String(), idempotencyKey, admin, req.Code); ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write(cached)
+			return
+		}
 	}
 	if !admin && s.Store.HasActivePrivateMemberCredential(req.Device.DeviceID) {
 		memberToken := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -182,7 +208,84 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid device key")
 		return
 	}
+	if idempotencyKey != "" {
+		if encoded, marshalErr := json.Marshal(sealed); marshalErr == nil {
+			s.storeCachedEnrollment(req.Device.DeviceID.String(), idempotencyKey, admin, req.Code, encoded)
+		}
+	}
 	writeJSON(w, http.StatusCreated, sealed)
+}
+
+const (
+	enrollCacheTTL        = 10 * time.Minute
+	enrollCacheMaxEntries = 512
+)
+
+func validIdempotencyKey(value string) bool {
+	if len(value) == 0 || len(value) > 128 {
+		return false
+	}
+	for _, r := range value {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) lookupCachedEnrollment(deviceID, key string, admin bool, code string) (json.RawMessage, bool) {
+	now := time.Now()
+	codeHash := sha256.Sum256([]byte(code))
+	cacheKey := deviceID + ":" + key
+	s.enrollMu.Lock()
+	defer s.enrollMu.Unlock()
+	if s.enrollCache == nil {
+		return nil, false
+	}
+	entry, ok := s.enrollCache[cacheKey]
+	if !ok {
+		return nil, false
+	}
+	if !now.Before(entry.expiresAt) {
+		delete(s.enrollCache, cacheKey)
+		return nil, false
+	}
+	if entry.deviceID != deviceID || entry.admin != admin {
+		return nil, false
+	}
+	if !admin && subtle.ConstantTimeCompare(entry.codeHash[:], codeHash[:]) != 1 {
+		return nil, false
+	}
+	return entry.sealed, true
+}
+
+func (s *Server) storeCachedEnrollment(deviceID, key string, admin bool, code string, sealed json.RawMessage) {
+	now := time.Now()
+	cacheKey := deviceID + ":" + key
+	codeHash := sha256.Sum256([]byte(code))
+	s.enrollMu.Lock()
+	defer s.enrollMu.Unlock()
+	if s.enrollCache == nil {
+		s.enrollCache = make(map[string]cachedEnrollment)
+	}
+	for k, entry := range s.enrollCache {
+		if !now.Before(entry.expiresAt) {
+			delete(s.enrollCache, k)
+		}
+	}
+	for len(s.enrollCache) >= enrollCacheMaxEntries {
+		for k := range s.enrollCache {
+			delete(s.enrollCache, k)
+			break
+		}
+	}
+	s.enrollCache[cacheKey] = cachedEnrollment{
+		deviceID:  deviceID,
+		admin:     admin,
+		codeHash:  codeHash,
+		sealed:    sealed,
+		expiresAt: now.Add(enrollCacheTTL),
+	}
 }
 func (s *Server) memberSession(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")

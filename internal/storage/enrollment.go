@@ -91,6 +91,24 @@ func (s *Store) HasActivePrivateMemberCredential(deviceID core.DeviceID) bool {
 	return false
 }
 
+// VerifyPrivateJoinCode checks whether code matches the active private network
+// join code without issuing or mutating any credentials.
+func (s *Store) VerifyPrivateJoinCode(code string) error {
+	if len(code) > 256 {
+		return ErrInvalidPassword
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	n, ok := s.data.Networks[s.data.PrivateNetworkID]
+	if !ok {
+		return errors.New("private enrollment is disabled")
+	}
+	if !verifyPassword(code, n.PasswordHash) {
+		return ErrInvalidPassword
+	}
+	return nil
+}
+
 func (s *Store) enrollPrivate(req core.RegisterDeviceRequest, code string, admin bool) (NetworkSummary, Device, string, error) {
 	if err := req.Validate(); err != nil {
 		return NetworkSummary{}, Device{}, "", err
@@ -125,6 +143,13 @@ func (s *Store) enrollPrivate(req core.RegisterDeviceRequest, code string, admin
 	member, exists := n.Devices[id]
 	now := time.Now().UTC()
 	customName := strings.TrimSpace(req.DisplayName)
+	if customName != "" {
+		validName, err := validateMemberName(customName)
+		if err != nil {
+			return NetworkSummary{}, Device{}, "", err
+		}
+		customName = validName
+	}
 	if !exists {
 		if len(n.Devices) >= 128 {
 			return NetworkSummary{}, Device{}, "", ErrNetworkFull
@@ -139,9 +164,7 @@ func (s *Store) enrollPrivate(req core.RegisterDeviceRequest, code string, admin
 			member.Name = "TLAN Device"
 		}
 	} else if customName != "" {
-		if validName, err := validateMemberName(customName); err == nil {
-			member.Name = validName
-		}
+		member.Name = customName
 	}
 	rawToken := make([]byte, 32)
 	if _, err := rand.Read(rawToken); err != nil {
