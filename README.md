@@ -6,18 +6,13 @@
 
 <img src="assets/readme/hero-banner-en.png" alt="TLAN — Self-Hosted Private Virtual Mesh LAN & Managed Port Mapping" width="100%" />
 
-# TLAN: Private Virtual Mesh LAN & Managed Port Mapping
+# TLAN: Private Virtual Mesh LAN
 
-### One self-hosted suite for encrypted multiplayer LAN gaming, automatic P2P / TLS relay failover, and process-aware FRP port exposure.
+### Self-hosted WireGuard mesh LAN with P2P / TLS relay failover and built-in FRP.
 
 **Deploy your own control node in 60 seconds. Connect peers with zero router configuration.**
 
-[![Release](https://img.shields.io/badge/Release-v1.4.0-2563EB?style=flat-square&logo=github)](https://github.com/tmkmaj/TLAN/releases)
-[![Platform](https://img.shields.io/badge/Platform-Linux%20Server%20%7C%20Windows%20Client-0EA5E9?style=flat-square)](#quick-start-linux-server)
-[![Go Version](https://img.shields.io/badge/Go-1.23.1%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
-[![Tunnel](https://img.shields.io/badge/Tunnel-WireGuard%20%2B%20Wintun-10B981?style=flat-square)](#how-tlan-works)
-[![Port Mapping](https://img.shields.io/badge/Port%20Mapping-Managed%20FRP-8B5CF6?style=flat-square)](#interface-showcase)
-[![License](https://img.shields.io/badge/License-MIT-F4C430?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/badge/Release-v1.4.0-2563EB?style=flat-square&logo=github)](https://github.com/tmkmaj/TLAN/releases) [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-0EA5E9?style=flat-square)](#quick-start-linux-server) [![Go Version](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod) [![Tunnel](https://img.shields.io/badge/Tunnel-WireGuard-10B981?style=flat-square)](#how-tlan-works) [![Port Mapping](https://img.shields.io/badge/NAT-STUN%20%2B%20FRP-8B5CF6?style=flat-square)](#interface-showcase) [![License](https://img.shields.io/badge/License-MIT-F4C430?style=flat-square)](LICENSE)
 
 [What is TLAN?](#what-is-tlan) · [Interface Showcase](#interface-showcase) · [How TLAN Works](#how-tlan-works) · [Quick Start (Server)](#quick-start-linux-server) · [Windows Client](#windows-desktop-client) · [Versioning Gate](#versioning--compatibility-gate) · [FAQ](#faq)
 

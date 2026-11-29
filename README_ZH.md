@@ -6,18 +6,13 @@
 
 <img src="assets/readme/hero-banner-zh.png" alt="TLAN — 自托管私有虚拟局域网与受控端口映射" width="100%" />
 
-# TLAN：私有虚拟局域网与受控端口映射
+# TLAN：私有虚拟局域网与端口映射
 
-### 集 WireGuard 加密组网、P2P / TLS 中继智能选路与进程级 FRP 端口映射于一体的自托管联机协作套件。
+### 集 WireGuard 加密组网、P2P / TLS 中继智能选路与内置 FRP 端口映射于一体的自托管联机套件。
 
 **60 秒一键部署 Linux 服务端，零路由器配置实现好友低延迟联机与内网服务发布。**
 
-[![Release](https://img.shields.io/badge/Release-v1.4.0-2563EB?style=flat-square&logo=github)](https://github.com/tmkmaj/TLAN/releases)
-[![Platform](https://img.shields.io/badge/平台支持-Linux%20服务端%20%7C%20Windows%20客户端-0EA5E9?style=flat-square)](#快速开始linux-服务端部署)
-[![Go Version](https://img.shields.io/badge/Go-1.23.1%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
-[![Tunnel](https://img.shields.io/badge/加密隧道-WireGuard%20%2B%20Wintun-10B981?style=flat-square)](#架构与工作原理)
-[![Port Mapping](https://img.shields.io/badge/内网穿透-受控%20FRP%20端口映射-8B5CF6?style=flat-square)](#界面预览)
-[![License](https://img.shields.io/badge/开源协议-MIT-F4C430?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/badge/版本-v1.4.0-2563EB?style=flat-square&logo=github)](https://github.com/tmkmaj/TLAN/releases) [![Platform](https://img.shields.io/badge/平台-Linux%20%7C%20Windows-0EA5E9?style=flat-square)](#快速开始linux-服务端部署) [![Go Version](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod) [![Tunnel](https://img.shields.io/badge/隧道-WireGuard-10B981?style=flat-square)](#架构与工作原理) [![Port Mapping](https://img.shields.io/badge/穿透-STUN%20%2B%20FRP-8B5CF6?style=flat-square)](#界面预览) [![License](https://img.shields.io/badge/协议-MIT-F4C430?style=flat-square)](LICENSE)
 
 [什么是 TLAN？](#什么是-tlan) · [界面预览](#界面预览) · [架构与工作原理](#架构与工作原理) · [快速开始（服务端）](#快速开始linux-服务端部署) · [Windows 客户端](#windows-桌面客户端) · [版本对齐机制](#版本管理与强制对齐机制) · [常见问题](#常见问题)
 
