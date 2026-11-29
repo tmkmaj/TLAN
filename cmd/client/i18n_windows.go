@@ -15,13 +15,14 @@ const (
 	langAuto = "auto"
 	langZH   = "zh"
 	langEN   = "en"
+	langRU   = "ru"
 )
 
-var activeLangCode atomic.Int32 // 0 = zh, 1 = en
+var activeLangCode atomic.Int32 // 0 = zh, 1 = en, 2 = ru
 
 var (
-	kernel32DLL                 = windows.NewLazySystemDLL("kernel32.dll")
-	procGetUserDefaultUILang    = kernel32DLL.NewProc("GetUserDefaultUILanguage")
+	kernel32DLL              = windows.NewLazySystemDLL("kernel32.dll")
+	procGetUserDefaultUILang = kernel32DLL.NewProc("GetUserDefaultUILanguage")
 )
 
 func init() {
@@ -34,6 +35,8 @@ func normalizeLanguage(value string) string {
 		return langZH
 	case langEN, "en-us", "en_us", "english":
 		return langEN
+	case langRU, "ru-ru", "ru_ru", "russian", "русский":
+		return langRU
 	default:
 		return langAuto
 	}
@@ -45,6 +48,8 @@ func languageIndex(value string) int {
 		return 1
 	case langEN:
 		return 2
+	case langRU:
+		return 3
 	default:
 		return 0
 	}
@@ -56,19 +61,27 @@ func languageFromIndex(index int) string {
 		return langZH
 	case 2:
 		return langEN
+	case 3:
+		return langRU
 	default:
 		return langAuto
 	}
 }
 
-func systemPrefersEnglish() bool {
+func detectSystemLanguage() string {
 	if procGetUserDefaultUILang.Find() != nil {
-		return false
+		return langZH
 	}
 	langID, _, _ := procGetUserDefaultUILang.Call()
 	primary := uint16(langID) & 0x03ff
-	// 0x04 = LANG_CHINESE
-	return primary != 0x04
+	switch primary {
+	case 0x04: // LANG_CHINESE
+		return langZH
+	case 0x19: // LANG_RUSSIAN
+		return langRU
+	default:
+		return langEN
+	}
 }
 
 func resolveLanguage(value string) string {
@@ -77,45 +90,84 @@ func resolveLanguage(value string) string {
 		return langZH
 	case langEN:
 		return langEN
+	case langRU:
+		return langRU
 	default:
-		if systemPrefersEnglish() {
-			return langEN
-		}
-		return langZH
+		return detectSystemLanguage()
 	}
 }
 
 func setActiveLanguage(lang string) {
-	if resolveLanguage(lang) == langEN {
+	switch resolveLanguage(lang) {
+	case langEN:
 		activeLangCode.Store(1)
-	} else {
+	case langRU:
+		activeLangCode.Store(2)
+	default:
 		activeLangCode.Store(0)
 	}
 }
 
 func currentLang() string {
-	if activeLangCode.Load() == 1 {
+	switch activeLangCode.Load() {
+	case 1:
 		return langEN
+	case 2:
+		return langRU
+	default:
+		return langZH
 	}
-	return langZH
 }
 
 func isEnglish() bool {
 	return activeLangCode.Load() == 1
 }
 
-func tr(zh, en string) string {
-	if isEnglish() {
-		return en
+func isRussian() bool {
+	return activeLangCode.Load() == 2
+}
+
+func nextLanguageButtonLabel() string {
+	switch currentLang() {
+	case langZH:
+		return "English"
+	case langEN:
+		return "Русский"
+	default:
+		return "中文"
 	}
-	return zh
+}
+
+func lookupRussian(zh, en string) string {
+	if ru, ok := ruByEN[en]; ok {
+		return ru
+	}
+	if ru, ok := ruByZH[zh]; ok {
+		return ru
+	}
+	return en
+}
+
+func tr(zh, en string) string {
+	switch activeLangCode.Load() {
+	case 1:
+		return en
+	case 2:
+		return lookupRussian(zh, en)
+	default:
+		return zh
+	}
 }
 
 func trf(zhFmt, enFmt string, args ...any) string {
-	if isEnglish() {
+	switch activeLangCode.Load() {
+	case 1:
 		return fmt.Sprintf(enFmt, args...)
+	case 2:
+		return fmt.Sprintf(lookupRussian(zhFmt, enFmt), args...)
+	default:
+		return fmt.Sprintf(zhFmt, args...)
 	}
-	return fmt.Sprintf(zhFmt, args...)
 }
 
 func setLabelText(lbl *walk.Label, text string) {

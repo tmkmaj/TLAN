@@ -367,6 +367,13 @@ func checkDesktopUI() error {
 	if frpSz, admSz := a.railFRP.MinSizePixels(), a.railAdmin.MinSizePixels(); frpSz.Width < a.railFRP.IntFrom96DPI(136) || admSz.Width < a.railAdmin.IntFrom96DPI(132) {
 		return fmt.Errorf("english nav button sizes too narrow: frp=%+v admin=%+v", frpSz, admSz)
 	}
+	a.applyLanguage(langRU)
+	if a.railMore.Text() != "Настройки" || a.frpRuleCount.Text() != "1" {
+		return fmt.Errorf("russian language toggle did not refresh labels: railMore=%q frpRuleCount=%q", a.railMore.Text(), a.frpRuleCount.Text())
+	}
+	if frpSz, admSz := a.railFRP.MinSizePixels(), a.railAdmin.MinSizePixels(); frpSz.Width < a.railFRP.IntFrom96DPI(148) || admSz.Width < a.railAdmin.IntFrom96DPI(132) {
+		return fmt.Errorf("russian nav button sizes too narrow: frp=%+v admin=%+v", frpSz, admSz)
+	}
 	a.applyLanguage(langZH)
 	if a.offState.TextColor() != uiDanger {
 		return fmt.Errorf("disconnected offState color = %v, want uiDanger (%v)", a.offState.TextColor(), uiDanger)
@@ -491,6 +498,9 @@ func runUIPreview(mode string) {
 	if strings.HasSuffix(mode, "-en") {
 		lang = langEN
 		mode = strings.TrimSuffix(mode, "-en")
+	} else if strings.HasSuffix(mode, "-ru") {
+		lang = langRU
+		mode = strings.TrimSuffix(mode, "-ru")
 	}
 	setActiveLanguage(lang)
 	appearance := appearanceSystem
@@ -507,7 +517,8 @@ func runUIPreview(mode string) {
 		walk.MsgBox(nil, appName, err.Error(), walk.MsgBoxOK|walk.MsgBoxIconError)
 		return
 	}
-	a.membership = clientapi.Membership{Network: clientapi.Network{ID: "net-ui-preview", Name: "朋友们的私人网络", CIDR: "10.77.0.0/24"}, Member: clientapi.Device{ID: "dev-ui-preview", Name: "TLAN-PC", VirtualIP: "10.77.0.2"}}
+	netName := tr("朋友们的私人网络", "Friends Private LAN")
+	a.membership = clientapi.Membership{Network: clientapi.Network{ID: "net-ui-preview", Name: netName, CIDR: "10.77.0.0/24"}, Member: clientapi.Device{ID: "dev-ui-preview", Name: "TLAN-PC", VirtualIP: "10.77.0.2"}}
 	a.applyMembership()
 	a.animPhase = 0.18
 	a.powerState = 1
@@ -515,18 +526,18 @@ func runUIPreview(mode string) {
 	a.updatePowerButtons()
 	a.membersButton.SetEnabled(true)
 	a.setOffState(tr("已连接", "Connected"), uiSuccess)
-	a.offHint.SetText("已连接，点击 IP 可快速复制")
+	a.offHint.SetText(tr("已连接，点击 IP 可快速复制", "Connected, click IP to copy"))
 	a.address.SetText("10.77.0.2")
-	a.networkTitle.SetText("朋友们的私人网络")
-	a.badge.SetText("● 本机在线")
+	a.networkTitle.SetText(netName)
+	a.badge.SetText(tr("● 本机在线", "● Online"))
 	a.badge.SetTextColor(uiSuccess)
 	a.peerModel.setRows([][]string{
-		{"TLAN-PC（本机）", "10.77.0.2", "在线", "本机", "—"},
-		{"DESKTOP-ALICE", "10.77.0.3", "在线", "直连", "12 ms"},
-		{"LAPTOP-BOB", "10.77.0.4", "在线", "中继", "38 ms"},
-		{"TABLE-PC", "10.77.0.5", "离线", "—", "—"},
+		{"TLAN-PC " + tr("（本机）", "(This PC)"), "10.77.0.2", tr("在线", "Online"), tr("本机", "Local"), "—"},
+		{"DESKTOP-ALICE", "10.77.0.3", tr("在线", "Online"), tr("直连", "Direct"), "12 ms"},
+		{"LAPTOP-BOB", "10.77.0.4", tr("在线", "Online"), tr("中继", "Relay"), "38 ms"},
+		{"TABLE-PC", "10.77.0.5", tr("离线", "Offline"), "—", "—"},
 	})
-	a.memberCount.SetText("2 / 4 在线")
+	a.memberCount.SetText(trf("%d / %d 在线", "%d / %d online", 3, 4))
 	a.trafficUp.SetText(formatTrafficLine(true, 184*1024, 1887436))
 	a.trafficDown.SetText(formatTrafficLine(false, 655*1024, 6710886))
 	a.peers.SetVisible(true)

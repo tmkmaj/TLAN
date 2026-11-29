@@ -1,6 +1,6 @@
 <div align="center">
 
-[English](README.md) · **简体中文**
+[English](README.md) · **简体中文** · [Русский](README_RU.md)
 
 <br />
 
@@ -12,7 +12,7 @@
 
 **60 秒一键部署 Linux 服务端，零路由器配置实现好友低延迟联机与内网服务发布。**
 
-[![Release](https://img.shields.io/badge/版本-v1.4.0-2563EB?style=flat-square&logo=github)](https://github.com/tmkmaj/TLAN/releases) [![Platform](https://img.shields.io/badge/平台-Linux%20%7C%20Windows-0EA5E9?style=flat-square)](#快速开始linux-服务端部署) [![Go Version](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod) [![Tunnel](https://img.shields.io/badge/隧道-WireGuard-10B981?style=flat-square)](#架构与工作原理) [![Port Mapping](https://img.shields.io/badge/穿透-STUN%20%2B%20FRP-8B5CF6?style=flat-square)](#界面预览) [![License](https://img.shields.io/badge/协议-MIT-F4C430?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/badge/版本-v1.4.1-2563EB?style=flat-square&logo=github)](https://github.com/tmkmaj/TLAN/releases) [![Platform](https://img.shields.io/badge/平台-Linux%20%7C%20Windows-0EA5E9?style=flat-square)](#快速开始linux-服务端部署) [![Go Version](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod) [![Tunnel](https://img.shields.io/badge/隧道-WireGuard-10B981?style=flat-square)](#架构与工作原理) [![Port Mapping](https://img.shields.io/badge/穿透-STUN%20%2B%20FRP-8B5CF6?style=flat-square)](#界面预览) [![License](https://img.shields.io/badge/协议-MIT-F4C430?style=flat-square)](LICENSE)
 
 [什么是 TLAN？](#什么是-tlan) · [界面预览](#界面预览) · [架构与工作原理](#架构与工作原理) · [快速开始（服务端）](#快速开始linux-服务端部署) · [Windows 客户端](#windows-桌面客户端) · [版本对齐机制](#版本管理与强制对齐机制) · [常见问题](#常见问题)
 
@@ -58,8 +58,8 @@
 </tr>
 <tr>
 <td width="50%" valign="top">
-<h3>原生双语与浅色/深色双主题</h3>
-<p>支持 <strong>跟随系统 / 简体中文 / English</strong> 实时无感切换，支持 <strong>浅色 / 深色 / 跟随系统</strong> 外观、离屏快照丝滑窗口拖动、系统托盘常驻、单实例唤醒以及一键脱敏诊断报告导出。</p>
+<h3>原生三语与浅色/深色双主题</h3>
+<p>支持 <strong>跟随系统 / 简体中文 / English / Русский</strong> 实时无感切换，支持 <strong>浅色 / 深色 / 跟随系统</strong> 外观、离屏快照丝滑窗口拖动、系统托盘常驻、单实例唤醒以及一键脱敏诊断报告导出。</p>
 </td>
 <td width="50%" valign="top">
 <h3>Linux 一键自动化部署</h3>
@@ -171,11 +171,11 @@ sudo bash install.sh \
 
 ### 方式三：使用 Release 预编译自解压安装包（免编译）
 
-从 [GitHub Releases](https://github.com/tmkmaj/TLAN/releases) 下载 `TLAN-server-v1.4.0-linux-amd64.run`，无需在服务器编译即可一键完成安装：
+从 [GitHub Releases](https://github.com/tmkmaj/TLAN/releases) 下载 `TLAN-server-v1.4.1-linux-amd64.run`，无需在服务器编译即可一键完成安装：
 
 ```bash
-chmod +x TLAN-server-v1.4.0-linux-amd64.run
-sudo ./TLAN-server-v1.4.0-linux-amd64.run --host "你的公网IP或域名"
+chmod +x TLAN-server-v1.4.1-linux-amd64.run
+sudo ./TLAN-server-v1.4.1-linux-amd64.run --host "你的公网IP或域名"
 ```
 
 ### 需要放行的防火墙 / 云安全组端口
@@ -216,10 +216,10 @@ sudo systemctl restart tlan
 
 可直接从 [GitHub Releases](https://github.com/tmkmaj/TLAN/releases) 下载对应版本客户端：
 
-- **单文件 Windows 安装包（推荐）**：`TLAN-Setup-v1.4.0-windows-amd64.exe`
-  - 支持自定义安装目录，自动将 `TLAN.exe`、`wintun.dll` 与 `frpc.exe` 整合安装。
-  - 自动创建开始菜单快捷方式（出现在 Windows 开始菜单 **最近添加** 与 **所有应用** 列表）、可选桌面快捷方式、**开机自动启动** 勾选项，并注册 Windows **应用和功能** 标准卸载程序（`TLAN-Uninstall.exe`）。
-- **绿色免安装压缩包**：`TLAN-client-v1.4.0-windows-amd64.zip`
+- **单文件 Windows 现代安装向导（推荐）**：`TLAN-Setup-v1.4.1-windows-amd64.exe`
+  - 全新双栏现代安装界面，内置 **简体中文 / English / Русский** 实时语言切换、自定义目录、实时安装进度条与一键启动体验。
+  - 自动整合 `TLAN.exe`、`wintun.dll` 与 `frpc.exe`，创建开始菜单快捷方式（**最近添加** 与 **所有应用**）、可选桌面快捷方式、**开机自动启动**，并注册 Windows **应用和功能** 标准卸载向导（`TLAN-Uninstall.exe`）。
+- **绿色免安装压缩包**：`TLAN-client-v1.4.1-windows-amd64.zip`
   - 解压后直接以管理员身份运行 `TLAN.exe` 即可（内含 `wintun.dll`、`frpc.exe`、`tlan-icon.png`）。
 
 > [!NOTE]
@@ -252,7 +252,7 @@ go install github.com/tc-hib/go-winres@latest
 .\build-windows-client.ps1 -ServerURL "https://your-server.example.com:8443" -STUNAddress "your-server.example.com:3478"
 ```
 
-构建产物输出至 `dist\TLAN-Setup-v1.4.0-windows-amd64.exe`、`dist\TLAN-client-v1.4.0-windows-amd64.zip` 与 `dist\windows\TLAN.exe`。
+构建产物输出至 `dist\TLAN-Setup-v1.4.1-windows-amd64.exe`、`dist\TLAN-client-v1.4.1-windows-amd64.zip` 与 `dist\windows\TLAN.exe`。
 
 ---
 

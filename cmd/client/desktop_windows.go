@@ -356,8 +356,13 @@ func (a *desktop) onLang(fn func()) {
 }
 
 func (a *desktop) toggleLanguage() {
-	next := langEN
-	if isEnglish() {
+	var next string
+	switch currentLang() {
+	case langZH:
+		next = langEN
+	case langEN:
+		next = langRU
+	default:
 		next = langZH
 	}
 	a.settings.Language = next

@@ -82,6 +82,28 @@ func TestFormatExistingInstallPrompt(t *testing.T) {
 	if !strings.Contains(titleEN, "Existing") || !strings.Contains(bodyEN, "downgrade") || !strings.Contains(bodyEN, "keep v1.2.0") {
 		t.Fatalf("unexpected EN downgrade prompt: title=%q body=%q", titleEN, bodyEN)
 	}
+	titleRU, bodyRU := formatExistingInstallPromptLang(existingInstall{Dir: `D:\TLAN`, Version: "1.0.0"}, "1.4.1", instLangRU)
+	if !strings.Contains(titleRU, "Обнаружена") || !strings.Contains(bodyRU, "v1.0.0") || !strings.Contains(bodyRU, "v1.4.1") {
+		t.Fatalf("unexpected RU prompt: title=%q body=%q", titleRU, bodyRU)
+	}
+}
+
+func TestInstallerLanguageCycleAndRussianTranslations(t *testing.T) {
+	setInstLang(instLangZH)
+	if cycleInstLang() != instLangEN || cycleInstLang() != instLangRU || cycleInstLang() != instLangZH {
+		t.Fatal("installer language cycle order is incorrect")
+	}
+	setInstLang(instLangRU)
+	if got := instLangSwitchLabel(); got != "简体中文" {
+		t.Fatalf("instLangSwitchLabel in RU = %q, want 简体中文", got)
+	}
+	if got := tr("正在复制客户端文件…", "Extracting client files…"); !strings.Contains(got, "Копирование") {
+		t.Fatalf("RU fallback translation missing: got %q", got)
+	}
+	if got := tr3("立即安装", "Install Now", "Установить"); got != "Установить" {
+		t.Fatalf("tr3 in RU = %q, want Установить", got)
+	}
+	setInstLang(instLangZH)
 }
 
 func TestDetectExistingInstallCandidateAndBuiltPEVersion(t *testing.T) {

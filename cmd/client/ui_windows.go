@@ -54,8 +54,8 @@ const (
 
 const (
 	appName     = "TLAN"
-	windowTitle = "TLAN"
 	appVersion  = core.CurrentVersionTag
+	windowTitle = appName + " " + appVersion
 )
 
 type desktopTableModel struct {
@@ -69,10 +69,10 @@ func (m *desktopTableModel) Value(r, c int) interface{} {
 		return ""
 	}
 	value := m.rows[r][c]
-	if c == 2 && (value == "在线" || value == "Online") && len(m.rows[r]) > 3 && m.rows[r][3] != "—" {
+	if c == 2 && (value == "在线" || value == "Online" || value == "В сети") && len(m.rows[r]) > 3 && m.rows[r][3] != "—" {
 		return "● " + value + " · " + m.rows[r][3]
 	}
-	if c == 2 && (value == "离线" || value == "Offline") {
+	if c == 2 && (value == "离线" || value == "Offline" || value == "Не в сети") {
 		return "○ " + value
 	}
 	return value
@@ -204,7 +204,7 @@ func (a *desktop) build() error {
 
 	advanced := compactButton(&a.advancedButton, tr("STUN 设置", "STUN"), btnGhost, 96, a.toggleAdvancedConnection)
 	joinThemeButton := compactButton(&a.joinThemeButton, tr("切换深色", "Dark"), btnSecondary, 82, a.cycleTheme)
-	joinLangButton := compactButton(&a.joinLangButton, tr("English", "中文"), btnSecondary, 74, a.toggleLanguage)
+	joinLangButton := compactButton(&a.joinLangButton, nextLanguageButtonLabel(), btnSecondary, 76, a.toggleLanguage)
 
 	serverInput := textInputView{
 		assign:     &a.serverInput,
@@ -417,9 +417,9 @@ func (a *desktop) build() error {
 			}
 			row := a.peerModel.rows[s.Row()]
 			switch row[2] {
-			case "离线", "Offline":
+			case "离线", "Offline", "Не в сети":
 				s.TextColor = uiMuted
-			case "连接中", "Connecting":
+			case "连接中", "Connecting", "Подключение":
 				if s.Col() == 2 {
 					s.TextColor = uiWarning
 				} else if s.Col() == 1 {
@@ -615,7 +615,7 @@ func (a *desktop) build() error {
 			_ = a.code.SetCueBanner(tr("输入常规用户密钥或管理员密钥", "Enter join key or admin token"))
 		}
 		if a.joinLangButton != nil {
-			_ = a.joinLangButton.SetText(tr("English", "中文"))
+			_ = a.joinLangButton.SetText(nextLanguageButtonLabel())
 			_ = a.joinLangButton.Invalidate()
 		}
 		if a.joinButton != nil {

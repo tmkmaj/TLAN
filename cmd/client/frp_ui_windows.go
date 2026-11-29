@@ -400,14 +400,14 @@ func (a *desktop) buildFRPPage() Widget {
 				return
 			}
 			row := a.frpRuleModel.rows[s.Row()]
-			if len(row) > 4 && (row[4] == "已禁用" || row[4] == "Disabled") {
+			if len(row) > 4 && (row[4] == "已禁用" || row[4] == "Disabled" || row[4] == "Отключено") {
 				s.TextColor = uiMuted
-			} else if len(row) > 4 && (row[4] == "已映射" || row[4] == "Mapped" || row[4] == "已发布" || row[4] == "Published" || row[4] == "已注册" || row[4] == "Registered" || row[4] == "监听中" || row[4] == "Listening") && s.Col() == 4 {
+			} else if len(row) > 4 && (row[4] == "已映射" || row[4] == "Mapped" || row[4] == "Сопоставлено" || row[4] == "已发布" || row[4] == "Published" || row[4] == "Опубликовано" || row[4] == "已注册" || row[4] == "Registered" || row[4] == "Зарегистрировано" || row[4] == "监听中" || row[4] == "Listening" || row[4] == "Прослушивание") && s.Col() == 4 {
 				s.TextColor = uiSuccess
 			} else if s.Col() == 3 {
 				s.TextColor = uiBlue
 			}
-			if len(row) > 5 && row[5] != "—" && row[5] != "" && row[5] != "可用" && row[5] != "Available" && row[5] != "未验证" && row[5] != "Unverified" && !strings.Contains(row[5], "正常") && !strings.Contains(row[5], "可达") && !strings.Contains(row[5], "Healthy") && !strings.Contains(row[5], "Reachable") {
+			if len(row) > 5 && row[5] != "—" && row[5] != "" && row[5] != "可用" && row[5] != "Available" && row[5] != "Доступно" && row[5] != "未验证" && row[5] != "Unverified" && row[5] != "Не проверено" && !strings.Contains(row[5], "正常") && !strings.Contains(row[5], "可达") && !strings.Contains(row[5], "Healthy") && !strings.Contains(row[5], "Reachable") && !strings.Contains(row[5], "Исправ") && !strings.Contains(row[5], "Доступ") {
 				s.TextColor = uiDanger
 			}
 		},

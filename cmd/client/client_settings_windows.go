@@ -62,7 +62,7 @@ func (a *desktop) showClientSettingsDialog() {
 			}},
 			Composite{Background: SolidColorBrush{Color: uiWhite}, Layout: HBox{MarginsZero: true, Spacing: 12}, Children: []Widget{
 				formLabel(tr("语言 / Language", "Language"), 118),
-				comboBoxView{ComboBox: ComboBox{AssignTo: &language, Model: []string{tr("跟随系统", "Follow system"), "简体中文", "English"}, CurrentIndex: languageIndex(a.settings.Language), Font: uiFont(9, false), MinSize: Size{Width: 180, Height: 30}, MaxSize: Size{Height: 30}, Accessibility: Accessibility{Name: tr("界面语言", "Language")}}},
+				comboBoxView{ComboBox: ComboBox{AssignTo: &language, Model: []string{tr("跟随系统", "Follow system"), "简体中文", "English", "Русский"}, CurrentIndex: languageIndex(a.settings.Language), Font: uiFont(9, false), MinSize: Size{Width: 180, Height: 30}, MaxSize: Size{Height: 30}, Accessibility: Accessibility{Name: tr("界面语言", "Language")}}},
 				HSpacer{},
 			}},
 			Composite{Background: SolidColorBrush{Color: uiWhite}, Layout: HBox{MarginsZero: true, Spacing: 12}, Children: []Widget{

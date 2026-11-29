@@ -443,30 +443,37 @@ func navSecondaryTextColor() walk.Color {
 }
 
 func navButtonSize(icon string) Size {
-	en := currentLang() == langEN
+	lang := currentLang()
+	wide := lang == langEN || lang == langRU
 	switch icon {
 	case "power":
-		if en {
+		if wide {
 			return Size{Width: 128, Height: 36}
 		}
 		return Size{Width: 126, Height: 36}
 	case "frp":
-		if en {
+		if lang == langRU {
+			return Size{Width: 148, Height: 36}
+		}
+		if wide {
 			return Size{Width: 136, Height: 36}
 		}
 		return Size{Width: 112, Height: 36}
 	case "admin":
-		if en {
+		if wide {
 			return Size{Width: 132, Height: 36}
 		}
 		return Size{Width: 112, Height: 36}
 	case "diag":
-		if en {
-			return Size{Width: 118, Height: 34}
+		if wide {
+			return Size{Width: 120, Height: 34}
 		}
 		return Size{Width: 104, Height: 34}
 	case "settings", "more":
-		if en {
+		if lang == langRU {
+			return Size{Width: 104, Height: 34}
+		}
+		if wide {
 			return Size{Width: 96, Height: 34}
 		}
 		return Size{Width: 84, Height: 34}

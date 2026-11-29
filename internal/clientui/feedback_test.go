@@ -16,6 +16,23 @@ func TestExplainLangVersionMismatchUsesRequestedLanguage(t *testing.T) {
 	if !strings.Contains(en.Title, "Incompatible") || strings.Contains(en.Title, "版本") {
 		t.Fatalf("unexpected EN title: %q", en.Title)
 	}
+	ru := ExplainLang("ru", "Подключение", err)
+	if !strings.Contains(ru.Title, "Несовместимая версия") || strings.Contains(ru.Title, "Incompatible") {
+		t.Fatalf("unexpected RU title: %q", ru.Title)
+	}
+}
+
+func TestExplainLangRussianAndRedaction(t *testing.T) {
+	f := ExplainLang("ru", "Подключение к сети", errors.New("401 unauthorized token=supersecret123"))
+	if !strings.Contains(f.Title, "Ошибка аутентификации") {
+		t.Fatalf("unexpected RU title: %q", f.Title)
+	}
+	if strings.Contains(f.Detail, "supersecret123") {
+		t.Fatalf("secret leaked in RU Detail: %q", f.Detail)
+	}
+	if !strings.Contains(f.Detail, "[скрыто]") {
+		t.Fatalf("expected Russian redaction marker in Detail: %q", f.Detail)
+	}
 }
 
 func TestExplainLangEnglishAndRedaction(t *testing.T) {

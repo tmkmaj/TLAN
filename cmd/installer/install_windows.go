@@ -232,12 +232,23 @@ func detectExistingStartupSetting() bool {
 }
 
 func formatVersionLabel(v string, en bool) string {
+	if en {
+		return formatVersionLabelLang(v, instLangEN)
+	}
+	return formatVersionLabelLang(v, instLangZH)
+}
+
+func formatVersionLabelLang(v, lang string) string {
 	trimmed := strings.TrimSpace(v)
 	if trimmed == "" {
-		if en {
+		switch lang {
+		case instLangEN:
 			return "Unknown"
+		case instLangRU:
+			return "Неизвестная версия"
+		default:
+			return "未知版本"
 		}
-		return "未知版本"
 	}
 	if !strings.HasPrefix(strings.ToLower(trimmed), "v") {
 		return "v" + trimmed
@@ -246,39 +257,59 @@ func formatVersionLabel(v string, en bool) string {
 }
 
 func formatExistingInstallPrompt(existing existingInstall, installerVersion string, en bool) (string, string) {
-	curLabel := formatVersionLabel(existing.Version, en)
-	newLabel := formatVersionLabel(installerVersion, en)
+	if en {
+		return formatExistingInstallPromptLang(existing, installerVersion, instLangEN)
+	}
+	return formatExistingInstallPromptLang(existing, installerVersion, instLangZH)
+}
+
+func formatExistingInstallPromptLang(existing existingInstall, installerVersion, lang string) (string, string) {
+	curLabel := formatVersionLabelLang(existing.Version, lang)
+	newLabel := formatVersionLabelLang(installerVersion, lang)
 	cmp := compareReleaseVersions(existing.Version, installerVersion)
-	var noteZH, noteEN string
+	var noteZH, noteEN, noteRU string
 	switch {
 	case strings.TrimSpace(existing.Version) == "":
 		noteZH = "检测到电脑已存在 TLAN 安装目录。"
 		noteEN = "An existing TLAN installation was detected on this PC."
+		noteRU = "На этом компьютере обнаружена существующая установка TLAN."
 	case cmp < 0:
 		noteZH = "当前安装包为更新版本，可升级替换现有版本。"
 		noteEN = "This installer contains a newer version that can upgrade your existing installation."
+		noteRU = "Этот установщик содержит более новую версию и обновит текущую установку."
 	case cmp > 0:
 		noteZH = "注意：电脑当前安装的版本高于此安装包（选择继续将降级替换）。"
 		noteEN = "Note: The currently installed version is newer than this installer (continuing will downgrade it)."
+		noteRU = "Внимание: установленная версия новее этого установщика (продолжение выполнит понижение версии)."
 	default:
 		noteZH = "当前已安装相同版本，可覆盖修复安装或保留现有版本。"
 		noteEN = "The same version is already installed. You can reinstall over it or keep your current installation."
+		noteRU = "Эта версия уже установлена. Можно выполнить переустановку для восстановления или сохранить текущую."
 	}
 
-	if en {
+	switch lang {
+	case instLangEN:
 		title := "Existing TLAN Installation Detected"
 		body := fmt.Sprintf(
 			"Installed version: %s\r\nInstall path: %s\r\nInstaller version: %s\r\n\r\n%s\r\n\r\nClick [Yes] to install %s (replace existing version).\r\nClick [No] to keep %s and cancel setup.",
 			curLabel, existing.Dir, newLabel, noteEN, newLabel, curLabel,
 		)
 		return title, body
+	case instLangRU:
+		title := "Обнаружена установленная версия TLAN"
+		body := fmt.Sprintf(
+			"Установленная версия: %s\r\nПапка установки: %s\r\nВерсия установщика: %s\r\n\r\n%s\r\n\r\nНажмите [Да], чтобы установить %s (заменить текущую версию).\r\nНажмите [Нет], чтобы сохранить %s и отменить установку.",
+			curLabel, existing.Dir, newLabel, noteRU, newLabel, curLabel,
+		)
+		return title, body
+	default:
+		title := "检测到本机已安装 TLAN"
+		body := fmt.Sprintf(
+			"当前电脑已安装版本：%s\r\n安装路径：%s\r\n本安装包版本：%s\r\n\r\n%s\r\n\r\n点击【是】安装本安装包版本（%s，替换现有版本）；\r\n点击【否】保留当前电脑版本（%s）并取消安装。",
+			curLabel, existing.Dir, newLabel, noteZH, newLabel, curLabel,
+		)
+		return title, body
 	}
-	title := "检测到本机已安装 TLAN"
-	body := fmt.Sprintf(
-		"当前电脑已安装版本：%s\r\n安装路径：%s\r\n本安装包版本：%s\r\n\r\n%s\r\n\r\n点击【是】安装本安装包版本（%s，替换现有版本）；\r\n点击【否】保留当前电脑版本（%s）并取消安装。",
-		curLabel, existing.Dir, newLabel, noteZH, newLabel, curLabel,
-	)
-	return title, body
 }
 
 const (
@@ -437,20 +468,28 @@ func applyStartupSetting(exePath string, enabled bool) error {
 }
 
 func installTLAN(opts installOptions, logFn func(string)) error {
+	return installTLANWithProgress(opts, func(_ int, _ int, msg string) {
+		if logFn != nil {
+			logFn(msg)
+		}
+	})
+}
+
+func installTLANWithProgress(opts installOptions, progressFn func(pct int, step int, msg string)) error {
 	dir, err := validateInstallDir(opts.InstallDir)
 	if err != nil {
 		return err
 	}
-	report := func(msg string) {
-		if logFn != nil {
-			logFn(msg)
+	report := func(pct, step int, msg string) {
+		if progressFn != nil {
+			progressFn(pct, step, msg)
 		}
 	}
 
-	report(tr("正在停止运行中的 TLAN…", "Stopping running TLAN instances…"))
+	report(12, 0, tr("正在停止运行中的 TLAN…", "Stopping running TLAN instances…"))
 	stopRunningTLAN()
 
-	report(tr("正在复制客户端文件…", "Extracting client files…"))
+	report(28, 1, tr("正在复制客户端文件…", "Extracting client files…"))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create install directory: %w", err)
 	}
@@ -459,6 +498,13 @@ func installTLAN(opts installOptions, logFn func(string)) error {
 	if err != nil || len(entries) == 0 {
 		return fmt.Errorf("installer payload is missing: %w", err)
 	}
+	totalFiles := 0
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			totalFiles++
+		}
+	}
+	copied := 0
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -479,6 +525,11 @@ func installTLAN(opts installOptions, logFn func(string)) error {
 		if copyErr != nil {
 			return fmt.Errorf("copy %s: %w", entry.Name(), copyErr)
 		}
+		copied++
+		if totalFiles > 0 {
+			pct := 28 + int(float64(copied)/float64(totalFiles)*34.0)
+			report(pct, 1, tr("正在复制客户端文件…", "Extracting client files…")+" ("+entry.Name()+")")
+		}
 	}
 
 	exePath := filepath.Join(dir, "TLAN.exe")
@@ -496,33 +547,34 @@ func installTLAN(opts installOptions, logFn func(string)) error {
 	}
 
 	if opts.StartMenu {
-		report(tr("正在添加到开始菜单与应用列表…", "Registering Start Menu & Apps list…"))
+		report(72, 2, tr("正在添加到开始菜单与应用列表…", "Registering Start Menu & Apps list…"))
 		lnk := filepath.Join(startMenuDirPath(), "TLAN.lnk")
 		if err := createShortcut(lnk, exePath, dir, exePath+",0", "TLAN Virtual LAN "+core.CurrentVersionTag); err != nil {
 			return err
 		}
 	}
 	if opts.DesktopShortcut {
-		report(tr("正在创建桌面快捷方式…", "Creating Desktop shortcut…"))
+		report(80, 2, tr("正在创建桌面快捷方式…", "Creating Desktop shortcut…"))
 		_ = createShortcut(desktopShortcutPath(), exePath, dir, exePath+",0", "TLAN Virtual LAN "+core.CurrentVersionTag)
 	}
 
-	report(tr("正在注册系统应用信息…", "Registering Windows Apps & Features entry…"))
+	report(88, 3, tr("正在注册系统应用信息…", "Registering Windows Apps & Features entry…"))
 	if err := writeUninstallRegistry(buildUninstallEntry(dir)); err != nil {
 		return fmt.Errorf("register uninstaller: %w", err)
 	}
 
-	report(tr("正在配置开机自启动选项…", "Configuring launch-at-login preference…"))
+	report(94, 3, tr("正在配置开机自启动选项…", "Configuring launch-at-login preference…"))
 	if err := applyStartupSetting(exePath, opts.LaunchAtLogin); err != nil {
 		return fmt.Errorf("configure launch at login: %w", err)
 	}
 
 	if opts.LaunchAfter {
-		report(tr("正在启动 TLAN…", "Launching TLAN…"))
+		report(98, 4, tr("正在启动 TLAN…", "Launching TLAN…"))
 		cmd := exec.Command(exePath)
 		cmd.Dir = dir
 		_ = cmd.Start()
 	}
+	report(100, 4, tr3("安装已完成！", "Installation complete!", "Установка завершена!"))
 	return nil
 }
 

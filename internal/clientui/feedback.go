@@ -18,12 +18,16 @@ func Explain(action string, err error, secrets ...string) Feedback {
 	return ExplainLang("zh", action, err, secrets...)
 }
 
-// ExplainLang formats user-facing error summaries in Chinese ("zh") or English ("en").
+// ExplainLang formats user-facing error summaries in Chinese ("zh"), English ("en"), or Russian ("ru").
 func ExplainLang(lang, action string, err error, secrets ...string) Feedback {
-	if strings.EqualFold(strings.TrimSpace(lang), "en") {
+	switch strings.ToLower(strings.TrimSpace(lang)) {
+	case "en":
 		return explainEN(action, err, secrets...)
+	case "ru":
+		return explainRU(action, err, secrets...)
+	default:
+		return explainZH(action, err, secrets...)
 	}
-	return explainZH(action, err, secrets...)
 }
 
 func explainZH(action string, err error, secrets ...string) Feedback {
@@ -224,6 +228,105 @@ func explainEN(action string, err error, secrets ...string) Feedback {
 	return f
 }
 
+func explainRU(action string, err error, secrets ...string) Feedback {
+	f := Feedback{Title: action + ": ошибка", Message: "Попробуйте еще раз. Если проблема сохраняется, откройте технические подробности."}
+	if err == nil {
+		return f
+	}
+	f.Detail = RedactLang("ru", err.Error(), secrets...)
+	s := strings.ToLower(err.Error())
+	var dns *net.DNSError
+	var timeout net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		f.Title, f.Message = "Операция отменена", "Вы можете повторить подключение в любое время."
+	case strings.Contains(s, "frp profile revision conflict"):
+		f.Title, f.Message = "Настройки проброса портов изменились", "Конфигурация была изменена в другом месте. Закройте окно и откройте его снова перед сохранением."
+	case strings.Contains(s, "route_conflict"):
+		f.Title, f.Message = "Конфликт маршрута с виртуальной сетью", "Маршрут управления FRPS пересекается с подсетью TLAN. Используйте другой адрес сервера или измените подсеть."
+	case strings.Contains(s, "route_observation_unavailable"):
+		f.Title, f.Message = "Не удалось проверить исходящий маршрут", "Не удалось разрешить адрес FRPS или прочитать системные маршруты. Проверьте DNS и сетевые адаптеры."
+	case strings.Contains(s, "mesh_dependency_down"):
+		f.Title, f.Message = "Зависимый узел сети недоступен", "Правило зависит от участника TLAN; убедитесь, что виртуальная сеть запущена и узел находится в сети."
+	case strings.Contains(s, "frp_server_unreachable"):
+		f.Title, f.Message = "Не удается подключиться к FRP-серверу", "Проверьте адрес и порт FRP-сервера, подключение к сети и правила брандмауэра."
+	case strings.Contains(s, "frp_tls_untrusted"):
+		f.Title, f.Message = "Недоверенный сертификат FRP-сервера", "Выберите правильный доверенный сертификат CA и проверьте TLS serverName."
+	case strings.Contains(s, "frp_lease_revoked") || strings.Contains(s, "frp_lease_expired"):
+		f.Title, f.Message = "Аренда порта FRP отозвана или истекла", "Управляемая авторизация отозвана или истекла. Перезапустите проброс портов для повторного получения."
+	case strings.Contains(s, "frp_auth_rejected"):
+		f.Title, f.Message = "Отклонены учетные данные FRP", "Проверьте токен FRP-сервера или запросите новую управляемую аренду."
+	case strings.Contains(s, "frp_remote_port_denied") || strings.Contains(s, "port not allowed"):
+		f.Title, f.Message = "Порт сервера вне разрешенного диапазона", "Указанный порт выходит за пределы диапазона, разрешенного администратором."
+	case strings.Contains(s, "frp_remote_port_busy") || strings.Contains(s, "remote_port is already leased") ||
+		strings.Contains(s, "port already used") || strings.Contains(s, "port unavailable"):
+		f.Title, f.Message = "Порт сервера уже занят", "Этот порт уже используется другим сервисом или участником. Выберите другой порт."
+	case strings.Contains(s, "frp_local_listen_busy"):
+		f.Title, f.Message = "Локальный служебный порт занят", "Повторите попытку чуть позже — будет автоматически выбран свободный локальный порт."
+	case strings.Contains(s, "frp_backend_unreachable"):
+		f.Title, f.Message = "Локальный сервис недоступен", "Сначала запустите локальное приложение и убедитесь, что оно слушает порт на 127.0.0.1."
+	case strings.Contains(s, "frp_core_invalid"):
+		f.Title, f.Message = "Встроенный компонент FRP недоступен", "Полностью распакуйте архив клиента и убедитесь, что файл frpc.exe не поврежден."
+	case strings.Contains(s, "frp_admin_unauthorized"):
+		f.Title, f.Message = "Ошибка авторизации панели FRP", "Остановите и снова запустите проброс портов, чтобы пересоздать локальные учетные данные."
+	case strings.Contains(s, "frp_process_failed"):
+		f.Title, f.Message = "Процесс FRP неожиданно завершился", "Откройте журнал работы для просмотра причины и перезапустите проброс портов."
+	case strings.Contains(s, "frp_configuration_invalid"):
+		f.Title, f.Message = "Некорректная конфигурация FRP", "Проверьте адрес сервера, порт, TLS serverName, сертификат CA и порты правил."
+	case strings.Contains(s, "unsupported_frp_feature"):
+		f.Title, f.Message = "Неподдерживаемая конфигурация FRP", "Проверьте тип цели, режим сервера и сочетание правил проброса."
+	case strings.Contains(s, "cleanup_incomplete"):
+		f.Title, f.Message = "Неполная очистка ресурсов", "Проброс портов остановлен, но часть временных файлов осталась. Перезапустите клиент и повторите."
+	case strings.Contains(s, "version_mismatch") || strings.Contains(s, "client version"):
+		f.Title, f.Message = "Несовместимая версия", "Версии Major.Minor клиента и сервера не совпадают. Обновите клиент или сервер до одинаковой версии Major.Minor."
+	case strings.Contains(s, "already enrolled"):
+		f.Title, f.Message = "Устройство уже зарегистрировано", "Для этого устройства уже существует активная сессия. Попросите администратора исключить устройство или войдите с токеном администратора."
+	case strings.Contains(s, "invalid network password"):
+		f.Title, f.Message = "Неверный ключ подключения", "Проверьте ключ подключения (Join Code) и повторите попытку."
+	case strings.Contains(s, "private enrollment is disabled"):
+		f.Title, f.Message = "Подключение по ключу отключено", "Обратитесь к администратору сервера для настройки network.join_code."
+	case strings.Contains(s, "too many join attempts"):
+		f.Title, f.Message = "Слишком много попыток входа", "Подождите одну минуту и повторите попытку."
+	case strings.Contains(s, "unauthorized") || strings.Contains(s, "403 forbidden"):
+		f.Title, f.Message = "Ошибка аутентификации", "Проверьте правильность ключа подключения или обратитесь к администратору."
+	case strings.Contains(s, "overlaps existing interface"):
+		f.Title, f.Message = "Конфликт виртуальной подсети", "Виртуальная подсеть пересекается с существующим интерфейсом. Отключите конфликтующий VPN."
+	case strings.Contains(s, "interface") && strings.Contains(s, "already exists"):
+		f.Title, f.Message = "Виртуальный адаптер уже используется", "Сначала закройте другой запущенный экземпляр TLAN."
+	case strings.Contains(s, "wintun"):
+		f.Title, f.Message = "Не удалось создать виртуальный адаптер", "Убедитесь, что wintun.dll находится рядом с TLAN.exe, и запустите программу от имени администратора."
+	case strings.Contains(s, "access is denied") || strings.Contains(s, "permission denied") || strings.Contains(s, "拒绝访问"):
+		f.Title, f.Message = "Недостаточно прав доступа", "Запустите клиент от имени администратора и проверьте права доступа к файлам."
+	case strings.Contains(s, "x509") || strings.Contains(s, "certificate") || strings.Contains(s, "tls:"):
+		f.Title, f.Message = "Ошибка проверки TLS-сертификата", "Убедитесь, что сертификат соответствует IP/домену сервера, а системное время установлено верно."
+	case errors.As(err, &dns) || strings.Contains(s, "no such host") || strings.Contains(s, "name resolution"):
+		f.Title, f.Message = "Адрес сервера не найден", "Проверьте написание домена и настройки DNS / сетевого подключения."
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout()) || strings.Contains(s, "timed out") || strings.Contains(s, "timeout"):
+		f.Title, f.Message = "Превышено время ожидания сервера", "Проверьте, что сервер запущен, а необходимые порты открыты в брандмауэре."
+	case strings.Contains(s, "connection refused") || strings.Contains(s, "actively refused") || strings.Contains(s, "connectex") || strings.Contains(s, "unreachable"):
+		f.Title, f.Message = "Не удается связаться с сервером", "Проверьте адрес и порт сервера, а также правила брандмауэра."
+	case strings.Contains(s, "no longer a member"):
+		f.Title, f.Message = "Устройство исключено из сети", "Пожалуйста, подключитесь к сети повторно с действующим ключом."
+	case strings.Contains(s, "pool is full") || strings.Contains(s, "128 device"):
+		f.Title, f.Message = "Сеть заполнена", "Удалите неиспользуемые устройства или обратитесь к администратору."
+	case strings.Contains(s, "password must be at least"):
+		f.Title, f.Message = "Слишком короткий ключ", "Используйте ключ длиной не менее 8 символов."
+	case strings.Contains(s, "name and password are required"):
+		f.Title, f.Message = "Заполните обязательные поля", "Необходимо указать имя сети и ключ подключения."
+	case strings.Contains(s, "cidr") || strings.Contains(s, "ipv4 private pool"):
+		f.Title, f.Message = "Неверный формат виртуальной подсети", "Используйте префикс IPv4 внутри 10.0.0.0/8 или 100.64.0.0/10, например 10.240.0.0/24."
+	case strings.Contains(s, "404") || strings.Contains(s, "endpoint not found") || strings.Contains(s, "decode server response"):
+		f.Title, f.Message = "Некорректный ответ сервера", "Проверьте корневой адрес TLAN-сервера и настройки обратного прокси."
+	case strings.Contains(s, "control service unavailable"):
+		f.Title, f.Message = "Соединение с сервером потеряно", "Проверьте сетевое подключение и адрес сервера, затем подключитесь снова."
+	case strings.Contains(s, "cryptunprotect") || strings.Contains(s, "dpapi"):
+		f.Title, f.Message = "Не удалось расшифровать локальные настройки", "Запустите клиент от имени того же пользователя Windows или введите сервер и ключ повторно."
+	case strings.Contains(s, "ttm_addtool"):
+		f.Title, f.Message = "Ошибка инициализации интерфейса", "Полностью распакуйте все файлы из архива релиза и повторите запуск."
+	}
+	return f
+}
+
 var credentialField = regexp.MustCompile(`(?i)((?:token|password|secret|private_key|authorization)\s*[=:]\s*)([^\s&,;\"\\]+)`)
 var authorizationField = regexp.MustCompile(`(?i)(authorization\s*[=:]\s*)([^\r\n,;\"\\]+)`)
 var urlCredentials = regexp.MustCompile(`(https?://)[^\s/@]+:[^\s/@]+@`)
@@ -234,8 +337,11 @@ func Redact(detail string, secrets ...string) string {
 
 func RedactLang(lang, detail string, secrets ...string) string {
 	mask := "[已隐藏]"
-	if strings.EqualFold(strings.TrimSpace(lang), "en") {
+	switch strings.ToLower(strings.TrimSpace(lang)) {
+	case "en":
 		mask = "[redacted]"
+	case "ru":
+		mask = "[скрыто]"
 	}
 	for _, secret := range secrets {
 		if secret != "" {

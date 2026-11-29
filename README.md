@@ -1,6 +1,6 @@
 <div align="center">
 
-**English** · [简体中文](README_ZH.md)
+**English** · [简体中文](README_ZH.md) · [Русский](README_RU.md)
 
 <br />
 
@@ -12,7 +12,7 @@
 
 **Deploy your own control node in 60 seconds. Connect peers with zero router configuration.**
 
-[![Release](https://img.shields.io/badge/Release-v1.4.0-2563EB?style=flat-square&logo=github)](https://github.com/tmkmaj/TLAN/releases) [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-0EA5E9?style=flat-square)](#quick-start-linux-server) [![Go Version](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod) [![Tunnel](https://img.shields.io/badge/Tunnel-WireGuard-10B981?style=flat-square)](#how-tlan-works) [![Port Mapping](https://img.shields.io/badge/NAT-STUN%20%2B%20FRP-8B5CF6?style=flat-square)](#interface-showcase) [![License](https://img.shields.io/badge/License-MIT-F4C430?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/badge/Release-v1.4.1-2563EB?style=flat-square&logo=github)](https://github.com/tmkmaj/TLAN/releases) [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-0EA5E9?style=flat-square)](#quick-start-linux-server) [![Go Version](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod) [![Tunnel](https://img.shields.io/badge/Tunnel-WireGuard-10B981?style=flat-square)](#how-tlan-works) [![Port Mapping](https://img.shields.io/badge/NAT-STUN%20%2B%20FRP-8B5CF6?style=flat-square)](#interface-showcase) [![License](https://img.shields.io/badge/License-MIT-F4C430?style=flat-square)](LICENSE)
 
 [What is TLAN?](#what-is-tlan) · [Interface Showcase](#interface-showcase) · [How TLAN Works](#how-tlan-works) · [Quick Start (Server)](#quick-start-linux-server) · [Windows Client](#windows-desktop-client) · [Versioning Gate](#versioning--compatibility-gate) · [FAQ](#faq)
 
@@ -58,8 +58,8 @@ Unlike public SaaS virtual LAN tools with shared overcrowded relays or complex c
 </tr>
 <tr>
 <td width="50%" valign="top">
-<h3>Native Bilingual &amp; Dual-Theme UI</h3>
-<p>Instant live toggle between <strong>English / 简体中文 / Follow System</strong> and <strong>Light / Dark / System</strong> themes, plus server IP privacy masking, system tray residency, single-instance activation, and redacted diagnostic export.</p>
+<h3>Native Trilingual &amp; Dual-Theme UI</h3>
+<p>Instant live toggle between <strong>English / 简体中文 / Русский / Follow System</strong> and <strong>Light / Dark / System</strong> themes, plus server IP privacy masking, system tray residency, single-instance activation, and redacted diagnostic export.</p>
 </td>
 <td width="50%" valign="top">
 <h3>One-Command Linux Deployment</h3>
@@ -171,11 +171,11 @@ Run `bash install.sh --help` to view all flags (`--no-caddy`, `--binary`, `--htt
 
 ### Option 3: Pre-Built Self-Extracting Release Installer
 
-Download `TLAN-server-v1.4.0-linux-amd64.run` from [GitHub Releases](https://github.com/tmkmaj/TLAN/releases) for offline or zero-compile deployment:
+Download `TLAN-server-v1.4.1-linux-amd64.run` from [GitHub Releases](https://github.com/tmkmaj/TLAN/releases) for offline or zero-compile deployment:
 
 ```bash
-chmod +x TLAN-server-v1.4.0-linux-amd64.run
-sudo ./TLAN-server-v1.4.0-linux-amd64.run --host "your.server.ip.or.domain"
+chmod +x TLAN-server-v1.4.1-linux-amd64.run
+sudo ./TLAN-server-v1.4.1-linux-amd64.run --host "your.server.ip.or.domain"
 ```
 
 ### Required Firewall & Cloud Security Group Ports
@@ -216,10 +216,10 @@ sudo systemctl restart tlan
 
 Download the pre-built client directly from [GitHub Releases](https://github.com/tmkmaj/TLAN/releases):
 
-- **Single-File Windows Setup Installer (Recommended)**: `TLAN-Setup-v1.4.0-windows-amd64.exe`
-  - Bundles `TLAN.exe`, `wintun.dll`, and `frpc.exe` into a one-click installer with custom install directory selection.
-  - Registers Start Menu shortcuts (**Recently Added** & **All Apps**), optional Desktop shortcut, **Launch at login** option, and standard Windows **Apps & Features** uninstaller (`TLAN-Uninstall.exe`).
-- **Portable Archive**: `TLAN-client-v1.4.0-windows-amd64.zip`
+- **Single-File Windows Setup Installer (Recommended)**: `TLAN-Setup-v1.4.1-windows-amd64.exe`
+  - Modern trilingual (`English / 简体中文 / Русский`) setup wizard with custom install directory, live progress bar, and instant launch upon completion.
+  - Bundles `TLAN.exe`, `wintun.dll`, and `frpc.exe`, and registers Start Menu shortcuts (**Recently Added** & **All Apps**), optional Desktop shortcut, **Launch at login** option, and standard Windows **Apps & Features** uninstaller (`TLAN-Uninstall.exe`).
+- **Portable Archive**: `TLAN-client-v1.4.1-windows-amd64.zip`
   - Extract and run `TLAN.exe` as Administrator (includes `wintun.dll`, `frpc.exe`, and `tlan-icon.png`).
 
 > [!NOTE]
@@ -252,7 +252,7 @@ go install github.com/tc-hib/go-winres@latest
 .\build-windows-client.ps1 -ServerURL "https://your-server.example.com:8443" -STUNAddress "your-server.example.com:3478"
 ```
 
-Build artifacts are output to `dist\TLAN-Setup-v1.4.0-windows-amd64.exe`, `dist\TLAN-client-v1.4.0-windows-amd64.zip`, and `dist\windows\TLAN.exe`.
+Build artifacts are output to `dist\TLAN-Setup-v1.4.1-windows-amd64.exe`, `dist\TLAN-client-v1.4.1-windows-amd64.zip`, and `dist\windows\TLAN.exe`.
 
 ---
 
