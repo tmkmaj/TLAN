@@ -447,7 +447,10 @@ func paintHeroSidebar(canvas *walk.Canvas, bounds walk.Rectangle, dpi int) error
 		// Version pill
 		pillX := pad + emblemSz + dp(12)
 		pillY := dp(50)
-		pillW := dp(62)
+		pillW := dp(max(62, 18+len(core.CurrentVersionTag)*7))
+		if maxW := w - pillX - pad; maxW > dp(62) && pillW > maxW {
+			pillW = maxW
+		}
 		pillH := dp(20)
 		pBrd := colBlueBorder
 		c.fillRounded(pillX, pillY, pillW, pillH, dp(10), colHeroCard, 220, &pBrd, 140)
