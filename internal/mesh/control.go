@@ -203,24 +203,9 @@ func (e *Engine) gatherCandidatesFromSnapshot(interfaces []candidateInterfaceSna
 		seen[key] = true
 		candidates = append(candidates, candidate)
 	}
-adapters:
-	for _, adapter := range interfaces {
-		if !adapter.Up {
-			continue
-		}
-		for _, value := range adapter.IPv4 {
-			ip, err := netip.ParseAddr(value)
-			if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || e.plain.prefix.Contains(ip) {
-				continue
-			}
-			for _, port := range ports {
-				addCandidate(core.Candidate{Kind: core.CandidateHost, Transport: core.TransportUDP, Address: netip.AddrPortFrom(ip, port).String(), Priority: 100})
-			}
-			if len(candidates) >= 32 {
-				break adapters
-			}
-		}
-	}
+	// Gather STUN server-reflexive candidates FIRST so virtual adapters
+	// (WSL, Hyper-V, Docker, VMware) never exhaust the 32-candidate cap
+	// before public NAT endpoints are recorded.
 	stunAvailable := false
 	if e.options.STUNServer != "" {
 		ctx, cancel := context.WithTimeout(e.ctx, 3*time.Second)
@@ -243,6 +228,24 @@ adapters:
 			}
 		} else if err != nil {
 			e.setError(fmt.Errorf("STUN: %w", err))
+		}
+	}
+adapters:
+	for _, adapter := range interfaces {
+		if !adapter.Up {
+			continue
+		}
+		for _, value := range adapter.IPv4 {
+			ip, err := netip.ParseAddr(value)
+			if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || e.plain.prefix.Contains(ip) {
+				continue
+			}
+			for _, port := range ports {
+				addCandidate(core.Candidate{Kind: core.CandidateHost, Transport: core.TransportUDP, Address: netip.AddrPortFrom(ip, port).String(), Priority: 100})
+			}
+			if len(candidates) >= 32 {
+				break adapters
+			}
 		}
 	}
 	e.candidateMu.Lock()

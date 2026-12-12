@@ -37,7 +37,7 @@ func newTunnel(local netip.Addr, prefix netip.Prefix, configuredMTU ...int) *tun
 	if len(configuredMTU) > 0 {
 		meshMTU = normalizeMeshMTU(configuredMTU[0])
 	}
-	t := &tunnel{local: local, prefix: prefix, mtu: meshMTU, peers: make(map[netip.Addr]bool), out: make(chan []byte, 512), in: make(chan []byte, 512), done: make(chan struct{}), events: make(chan tun.Event, 2)}
+	t := &tunnel{local: local, prefix: prefix, mtu: meshMTU, peers: make(map[netip.Addr]bool), out: make(chan []byte, 2048), in: make(chan []byte, 2048), done: make(chan struct{}), events: make(chan tun.Event, 2)}
 	t.events <- tun.EventUp
 	return t
 }

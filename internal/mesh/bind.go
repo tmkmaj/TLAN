@@ -66,6 +66,13 @@ type peerRoute struct {
 	slowRun int
 	fastRun int
 
+	// Lock-free direct data-plane liveness and bulk-transfer tracking.
+	// Updated on the UDP hot path without acquiring meshBind.mu.Lock().
+	lastDirectDataUnixNano atomic.Int64
+	bulkWindowStartNano    atomic.Int64
+	bulkWindowBytes        atomic.Uint64
+	bulkActiveUntilNano    atomic.Int64
+
 	relay          *network.StreamRelay
 	relaySessionID string
 	relayExpiry    time.Time
@@ -100,15 +107,17 @@ type meshBind struct {
 	port                  uint16
 	done                  chan struct{}
 	in                    chan datagram
+	probeNow              chan struct{}
 	routes                map[netip.Addr]*peerRoute
 	candidateOwners       map[netip.AddrPort][]netip.Addr
 	stun                  map[[12]byte]chan stunReply
 	// onDrop is set by the engine so bind-level drops are counted with the
 	// tunnel's own counters.
-	onDrop            func()
-	relayDrops        atomic.Uint64
-	relayBackpressure atomic.Uint64
-	relayWarnUnix     atomic.Int64
+	onDrop             func()
+	relayDrops         atomic.Uint64
+	relayBackpressure  atomic.Uint64
+	relayWarnUnix      atomic.Int64
+	directSendWarnUnix atomic.Int64
 }
 
 func newBind(local netip.Addr, networkID, privateKey string) (*meshBind, error) {
@@ -137,6 +146,7 @@ func (b *meshBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 			}
 			return nil, 0, err
 		}
+		tuneUDPSocketBuffers(u)
 		if err := configureGameSocket(u); err != nil {
 			slog.Warn("UDP low-latency socket options unavailable", "socket", index, "error", err)
 		}
@@ -146,7 +156,8 @@ func (b *meshBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	b.extra = append([]*net.UDPConn(nil), sockets[1:]...)
 	b.port = uint16(b.udp.LocalAddr().(*net.UDPAddr).Port)
 	b.done = make(chan struct{})
-	b.in = make(chan datagram, 1024)
+	b.in = make(chan datagram, 4096)
+	b.probeNow = make(chan struct{}, 1)
 	b.replica = make(chan replicaDatagram, 64)
 	if b.replicationThreshold <= 0 {
 		b.replicationThreshold = defaultReplicationThreshold
@@ -224,16 +235,77 @@ const (
 	meshBindPortCount           = 3
 	defaultReplicationThreshold = 192
 	meshPredictedPorts          = 3
+
+	// Bulk traffic detection thresholds for the direct UDP path.
+	// When an active direct link is moving bulk data (file transfers, high-bitrate
+	// video), probe RTT inflation is expected self-induced upload bufferbloat and
+	// must NOT kick a live direct peer onto the TCP/TLS relay server.
+	directBulkPacketMin      = 512
+	directBulkWindow         = 2 * time.Second
+	directBulkBytesThreshold = 32 * 1024
+	directBulkHold           = 6 * time.Second
 )
+
+func tuneUDPSocketBuffers(u *net.UDPConn) {
+	if u == nil {
+		return
+	}
+	for _, size := range []int{4 << 20, 2 << 20, 1 << 20} {
+		if u.SetReadBuffer(size) == nil {
+			break
+		}
+	}
+	for _, size := range []int{4 << 20, 2 << 20, 1 << 20} {
+		if u.SetWriteBuffer(size) == nil {
+			break
+		}
+	}
+}
+
+func (r *peerRoute) noteDirectTraffic(now time.Time, packetLen int, inbound bool) {
+	if r == nil {
+		return
+	}
+	nowNano := now.UnixNano()
+	if inbound {
+		r.lastDirectDataUnixNano.Store(nowNano)
+	}
+	if packetLen < directBulkPacketMin {
+		return
+	}
+	winStart := r.bulkWindowStartNano.Load()
+	if winStart == 0 || nowNano-winStart > int64(directBulkWindow) {
+		r.bulkWindowStartNano.Store(nowNano)
+		r.bulkWindowBytes.Store(uint64(packetLen))
+		return
+	}
+	if r.bulkWindowBytes.Add(uint64(packetLen)) >= directBulkBytesThreshold {
+		r.bulkActiveUntilNano.Store(nowNano + int64(directBulkHold))
+	}
+}
+
+func (r *peerRoute) isBulkActive(now time.Time) bool {
+	if r == nil {
+		return false
+	}
+	until := r.bulkActiveUntilNano.Load()
+	return until > 0 && now.UnixNano() <= until
+}
 
 // directUsable reports whether the pinned direct path is recent enough to
 // trust. It deliberately reads the pinned pair (address + local socket) rather
 // than "the last address any socket answered from".
 func (r *peerRoute) directUsable(now time.Time) bool {
-	if r == nil || !r.direct.IsValid() || r.lastDirect.IsZero() {
+	if r == nil || !r.direct.IsValid() {
 		return false
 	}
-	return now.Sub(r.lastDirect) < directStaleAfter
+	if !r.lastDirect.IsZero() && now.Sub(r.lastDirect) < directStaleAfter {
+		return true
+	}
+	if lastData := r.lastDirectDataUnixNano.Load(); lastData > 0 {
+		return now.Sub(time.Unix(0, lastData)) < directStaleAfter
+	}
+	return false
 }
 
 // directPreferred keeps both paths alive and prefers the pinned direct path.
@@ -263,17 +335,21 @@ func (r *peerRoute) observeSuccess(now time.Time, address netip.AddrPort, socket
 	if r.direct.IsValid() && r.directSocket != socket && r.failures < directFailureThreshold {
 		// The pinned mapping is still healthy: record the sample as evidence but
 		// keep sending on the socket the peer's NAT already learned.
-		r.noteRTT(rtt)
+		r.noteRTTAt(now, rtt)
 		return
 	}
 	r.direct = address
 	r.directSocket = socket
 	r.lastDirect = now
 	r.failures = 0
-	r.noteRTT(rtt)
+	r.noteRTTAt(now, rtt)
 }
 
 func (r *peerRoute) noteRTT(rtt time.Duration) {
+	r.noteRTTAt(time.Now(), rtt)
+}
+
+func (r *peerRoute) noteRTTAt(now time.Time, rtt time.Duration) {
 	if rtt <= 0 {
 		return
 	}
@@ -292,6 +368,12 @@ func (r *peerRoute) noteRTT(rtt time.Duration) {
 		return
 	}
 	if rtt > directRTTDrop {
+		if r.isBulkActive(now) {
+			// Active direct bulk transfer naturally fills home/ISP upload queues
+			// (bufferbloat). Do not demote a healthy direct link onto the relay.
+			r.slowRun = 0
+			return
+		}
 		r.slowRun++
 		if r.slowRun >= directRTTSamples {
 			r.slow = true
@@ -317,6 +399,7 @@ func (r *peerRoute) observeFailure(now time.Time) {
 	// Keep the learned address as a hint for the next round of punching, but
 	// stop claiming it is usable.
 	r.lastDirect = time.Time{}
+	r.lastDirectDataUnixNano.Store(0)
 	r.slow = false
 	r.slowRun = 0
 	r.fastRun = 0
@@ -342,14 +425,27 @@ func (b *meshBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 	r.reportPath(ep.DstIP(), path, reason)
 
 	for _, packet := range bufs {
-		// A genuine relay write failure must not silently drop the packet: fall
-		// through to the direct path (or to punching) instead of returning a
-		// success the caller never earned.
+		// When direct UDP is selected and healthy, keep traffic strictly on direct
+		// UDP rather than silently spilling full-size data packets onto the relay
+		// server on transient socket errors. If the direct link actually dies,
+		// probe failover transitions useDirect to false cleanly.
 		if useDirect && directSocket >= 0 && directSocket < len(sockets) {
 			if _, err := sockets[directSocket].WriteToUDPAddrPort(packet, direct); err == nil {
-				if replicate && len(packet) <= b.replicationThreshold {
+				r.noteDirectTraffic(now, len(packet), false)
+				if replicate && len(packet) <= b.replicationThreshold && !r.isBulkActive(now) {
 					b.queueReplica(relay, packet)
 				}
+				continue
+			} else if _, retryErr := sockets[directSocket].WriteToUDPAddrPort(packet, direct); retryErr == nil {
+				r.noteDirectTraffic(now, len(packet), false)
+				continue
+			} else {
+				nowUnix := now.Unix()
+				lastWarn := b.directSendWarnUnix.Load()
+				if nowUnix-lastWarn >= 5 && b.directSendWarnUnix.CompareAndSwap(lastWarn, nowUnix) {
+					slog.Warn("direct UDP write failed", "peer", ep.DstIP().String(), "dst", direct.String(), "bytes", len(packet), "error", retryErr)
+				}
+				b.recordDrop()
 				continue
 			}
 		}
@@ -391,17 +487,26 @@ func (b *meshBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 }
 
 func (b *meshBind) attributePeer(addr netip.AddrPort, socketIndex int) netip.Addr {
+	return b.attributeIncomingDirect(addr, socketIndex, 0, time.Time{})
+}
+
+func (b *meshBind) attributeIncomingDirect(addr netip.AddrPort, socketIndex int, packetLen int, now time.Time) netip.Addr {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	var directPeer netip.Addr
+	var directRoute *peerRoute
 	directMatches := 0
 	for ip, r := range b.routes {
 		if r.direct == addr && (r.directSocket < 0 || r.directSocket == socketIndex) {
 			directPeer = ip
+			directRoute = r
 			directMatches++
 		}
 	}
 	if directMatches == 1 {
+		if !now.IsZero() && directRoute != nil {
+			directRoute.noteDirectTraffic(now, packetLen, true)
+		}
 		return directPeer
 	}
 	if directMatches > 1 {
@@ -469,6 +574,12 @@ func (b *meshBind) updatePeer(ip netip.Addr, publicKey string, candidates []neti
 	}
 	r.candidates = append([]netip.AddrPort(nil), candidates...)
 	b.rebuildCandidateOwnersLocked()
+	if !r.direct.IsValid() && len(r.candidates) > 0 && b.probeNow != nil {
+		select {
+		case b.probeNow <- struct{}{}:
+		default:
+		}
+	}
 	return nil
 }
 func (b *meshBind) removePeer(ip netip.Addr) {
@@ -586,7 +697,7 @@ func (b *meshBind) readUDP(u *net.UDPConn, done <-chan struct{}, in chan<- datag
 			b.handleProbeOn(u, packet, addr, socketIndex)
 			continue
 		}
-		peer := b.attributePeer(addr, socketIndex)
+		peer := b.attributeIncomingDirect(addr, socketIndex, n, time.Now())
 		if !peer.IsValid() {
 			continue
 		}
@@ -615,11 +726,20 @@ func (b *meshBind) checkLoop(done <-chan struct{}) {
 	}
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	lastProbe := time.Time{}
+	probeNow := b.probeNow
 	for {
 		select {
 		case <-done:
 			return
+		case <-probeNow:
+			now := time.Now()
+			if now.Sub(lastProbe) >= 250*time.Millisecond {
+				lastProbe = now
+				b.probeOnce(now)
+			}
 		case now := <-ticker.C:
+			lastProbe = now
 			b.probeOnce(now)
 		}
 	}
@@ -648,14 +768,23 @@ func (b *meshBind) probeOnce(now time.Time) {
 			r.pending = make(map[[8]byte]pendingProbe)
 		}
 		// Retire probes that can no longer be answered. A timed-out probe on the
-		// pinned socket is evidence of path trouble, not evidence about any
-		// other socket.
+		// pinned socket is evidence of path trouble ONLY if real inbound direct
+		// data has not arrived from that pinned peer since the probe was sent.
+		lastDataNano := r.lastDirectDataUnixNano.Load()
 		for nonce, probe := range r.pending {
 			if now.Sub(probe.sent) < directProbeTimeout {
 				continue
 			}
 			delete(r.pending, nonce)
 			if r.directSocket == probe.socket {
+				if lastDataNano > probe.sent.UnixNano() {
+					lastDataTime := time.Unix(0, lastDataNano)
+					if lastDataTime.After(r.lastDirect) {
+						r.lastDirect = lastDataTime
+					}
+					r.failures = 0
+					continue
+				}
 				r.observeFailure(now)
 			}
 		}
@@ -673,11 +802,15 @@ func (b *meshBind) probeOnce(now time.Time) {
 			binary.BigEndian.PutUint64(packet[9:17], uint64(now.Unix()))
 			copy(packet[17:25], nonce[:])
 			signProbe(packet, r.key)
-			for _, address := range r.candidates {
-				sends = append(sends, probeSend{socket: socket, addr: address, data: packet})
-			}
-			if r.direct.IsValid() {
+			if r.direct.IsValid() && r.failures == 0 && r.directSocket == socket {
 				sends = append(sends, probeSend{socket: socket, addr: r.direct, data: packet})
+			} else {
+				for _, address := range r.candidates {
+					sends = append(sends, probeSend{socket: socket, addr: address, data: packet})
+				}
+				if r.direct.IsValid() {
+					sends = append(sends, probeSend{socket: socket, addr: r.direct, data: packet})
+				}
 			}
 		}
 		routes = append(routes, ip)
@@ -734,7 +867,7 @@ func (b *meshBind) handleProbe(u *net.UDPConn, packet []byte, addr netip.AddrPor
 func (b *meshBind) handleProbeOn(u *net.UDPConn, packet []byte, addr netip.AddrPort, socketIndex int) {
 	peer := netip.AddrFrom4([4]byte(packet[5:9]))
 	stamp := int64(binary.BigEndian.Uint64(packet[9:17]))
-	if delta := time.Now().Unix() - stamp; delta > 10 || delta < -10 {
+	if delta := time.Now().Unix() - stamp; delta > 60 || delta < -60 {
 		return
 	}
 	b.mu.Lock()

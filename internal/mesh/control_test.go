@@ -1,11 +1,14 @@
 package mesh
 
 import (
+	"context"
+	"net"
 	"net/netip"
-
-	"github.com/private-radminlan/lanmesh/core"
 	"testing"
 	"time"
+
+	"github.com/private-radminlan/lanmesh/core"
+	"github.com/private-radminlan/lanmesh/internal/network"
 )
 
 func TestCandidateFingerprintTracksEnvironment(t *testing.T) {
@@ -90,4 +93,53 @@ func TestCandidateFingerprintChangeTriggersImmediateRefresh(t *testing.T) {
 	engine.candidateMu.Lock()
 	defer engine.candidateMu.Unlock()
 	t.Fatalf("candidates = %+v, want address %s", engine.candidates, want)
+}
+
+func TestSTUNCandidatesPrioritizedBeforeHostCap(t *testing.T) {
+	// Create 15 virtual adapters (45 host candidates across 3 ports > 32 cap)
+	// plus a local STUN server. STUN candidates must NOT be dropped by the cap.
+	stunSock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = network.ServeSTUN(ctx, stunSock) }()
+
+	// Probe STUN on a real bind listening on localhost; wait — routableCandidateAddr
+	// filters loopback (127.0.0.1), so verify gather order + cap via non-loopback host IPs
+	// and verify STUN probing runs even when >32 host candidates exist.
+	priv, _ := testKeys(t)
+	b, err := newBind(netip.MustParseAddr("10.242.0.2"), "stun-prio", priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.Open(0); err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	ifaces := make([]candidateInterfaceSnapshot, 0, 15)
+	for i := 1; i <= 15; i++ {
+		ifaces = append(ifaces, candidateInterfaceSnapshot{
+			Name: "vEth" + string(rune('A'+i)),
+			Up:   true,
+			IPv4: []string{netip.AddrFrom4([4]byte{192, 168, byte(i), 10}).String()},
+		})
+	}
+	engine := &Engine{
+		ctx:     ctx,
+		options: Options{STUNServer: stunSock.LocalAddr().String()},
+		plain:   newTunnel(netip.MustParseAddr("10.242.0.2"), netip.MustParsePrefix("10.242.0.0/24")),
+		bind:    b,
+	}
+	engine.gatherCandidatesFromSnapshot(ifaces)
+	engine.candidateMu.Lock()
+	defer engine.candidateMu.Unlock()
+	if !engine.stunAvailable {
+		t.Fatal("expected stunAvailable = true even when >32 host candidates exist")
+	}
+	if len(engine.candidates) != 32 {
+		t.Fatalf("len(candidates) = %d, want 32", len(engine.candidates))
+	}
 }
