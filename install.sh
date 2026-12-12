@@ -487,15 +487,172 @@ ensure_accounts_and_dirs() {
     fi
   done
 
-  install -d -m 0750 "$DATA_DIR" "${DATA_DIR}/data"
+  install -d -m 0750 "$DATA_DIR" "${DATA_DIR}/data" "${DATA_DIR}/data/plugins" "${DATA_DIR}/data/plugins/artifacts" "${DATA_DIR}/data/releases"
   chown -R "${SERVICE_USER}:${SERVICE_USER}" "$DATA_DIR"
   install -d -m 0750 "$CADDY_STATE_DIR"
   chown -R "${HTTPS_USER}:${HTTPS_USER}" "$CADDY_STATE_DIR"
 }
 
+extract_caddy_admin_public_url() {
+  local caddyfile="${INSTALL_DIR}/Caddyfile"
+  [[ -f "$caddyfile" ]] || return 1
+  awk -v admin_port="${ADMIN_PORT}" -v admin_https_port="${ADMIN_HTTPS_PORT}" '
+    {
+      line = $0
+      sub(/#.*/, "", line)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+      if (line == "") next
+    }
+    line ~ /^[^[:space:]{}]+[[:space:]]*\{$/ {
+      site = line
+      sub(/[[:space:]]*\{$/, "", site)
+      sub(/^https?:\/\//, "", site)
+      if (site != "" && substr(site, 1, 1) != ":") {
+        cur_site = site
+        if (first_host == "") {
+          h = site
+          sub(/:[0-9]+$/, "", h)
+          if (h != "") first_host = h
+        }
+      } else {
+        cur_site = ""
+      }
+      next
+    }
+    line ~ /^reverse_proxy[[:space:]]+127\.0\.0\.1:/ {
+      if (cur_site != "" && index(line, "127.0.0.1:" admin_port) > 0) {
+        admin_site = cur_site
+      }
+      next
+    }
+    END {
+      if (admin_site != "") {
+        print "https://" admin_site
+      } else if (first_host != "") {
+        print "https://" first_host ":" admin_https_port
+      }
+    }
+  ' "$caddyfile"
+}
+
+config_has_admin_public_url() {
+  local cfg_path="$1"
+  awk '
+    /^server:[[:space:]]*(#.*)?$/ { in_server = 1; next }
+    in_server && /^[^[:space:]#]/ { in_server = 0 }
+    in_server && /^[[:space:]]+admin_public_url:[[:space:]]*/ {
+      val = $0
+      sub(/^[[:space:]]+admin_public_url:[[:space:]]*/, "", val)
+      sub(/[[:space:]]+#.*$/, "", val)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+      gsub(/^["'\'']|["'\'']$/, "", val)
+      if (val != "") found = 1
+    }
+    END { exit(found ? 0 : 1) }
+  ' "$cfg_path"
+}
+
+backfill_admin_public_url() {
+  (( ! NO_CADDY )) || return 0
+  if config_has_admin_public_url "$CONFIG_FILE"; then
+    return 0
+  fi
+
+  local target_url=""
+  if [[ -n "$PUBLIC_HOST" ]]; then
+    target_url="https://${PUBLIC_HOST}:${ADMIN_HTTPS_PORT}"
+  else
+    target_url="$(extract_caddy_admin_public_url || true)"
+    if [[ -z "$target_url" ]]; then
+      local detected_host=""
+      detected_host="$(detect_default_host || true)"
+      if [[ -n "$detected_host" ]]; then
+        target_url="https://${detected_host}:${ADMIN_HTTPS_PORT}"
+      fi
+    fi
+  fi
+
+  if [[ -z "$target_url" ]]; then
+    warn "Existing ${CONFIG_FILE} has no server.admin_public_url and public host could not be determined; Caddy :${ADMIN_HTTPS_PORT} reverse-proxy access to /admin and /metrics will return 404 until server.admin_public_url is configured."
+    return 0
+  fi
+  validate_yaml_safe_scalar "Admin Public URL" "$target_url"
+
+  local backup_path="${CONFIG_FILE}.bak.$(date +%Y%m%d%H%M%S)"
+  cp -a "$CONFIG_FILE" "$backup_path"
+  chmod 0600 "$backup_path"
+  log "Backed up existing configuration before migrating admin_public_url to ${backup_path}"
+
+  local tmp_cfg
+  tmp_cfg="$(mktemp "${DATA_DIR}/.tlan-config.XXXXXX")"
+  if ! awk -v url="$target_url" '
+    BEGIN { in_server = 0; replaced = 0; inserted = 0 }
+    {
+      lines[NR] = $0
+    }
+    END {
+      has_key = 0
+      has_admin_listen = 0
+      server_line = 0
+      for (i = 1; i <= NR; i++) {
+        l = lines[i]
+        if (l ~ /^server:[[:space:]]*(#.*)?$/) {
+          in_server = 1
+          server_line = i
+          continue
+        }
+        if (in_server && l ~ /^[^[:space:]#]/) {
+          in_server = 0
+        }
+        if (in_server) {
+          if (l ~ /^[[:space:]]+admin_public_url:[[:space:]]*/) {
+            has_key = i
+          }
+          if (l ~ /^[[:space:]]+admin_listen:[[:space:]]*/) {
+            has_admin_listen = i
+          }
+        }
+      }
+      if (server_line == 0) {
+        exit 2
+      }
+      for (i = 1; i <= NR; i++) {
+        if (has_key == i) {
+          match(lines[i], /^[[:space:]]+/)
+          indent = substr(lines[i], 1, RLENGTH)
+          printf "%sadmin_public_url: \"%s\"\n", indent, url
+          continue
+        }
+        print lines[i]
+        if (has_key == 0 && ((has_admin_listen == i) || (has_admin_listen == 0 && server_line == i))) {
+          indent = "  "
+          if (has_admin_listen == i && match(lines[i], /^[[:space:]]+/)) {
+            indent = substr(lines[i], 1, RLENGTH)
+          }
+          printf "%sadmin_public_url: \"%s\"\n", indent, url
+        }
+      }
+    }
+  ' "$CONFIG_FILE" >"$tmp_cfg"; then
+    rm -f "$tmp_cfg"
+    warn "Could not find server: block in ${CONFIG_FILE}; please add server.admin_public_url: \"${target_url}\" manually."
+    return 0
+  fi
+
+  if id "$SERVICE_USER" >/dev/null 2>&1 && [[ "$(id -u)" -eq 0 ]]; then
+    chown "${SERVICE_USER}:${SERVICE_USER}" "$tmp_cfg"
+  fi
+  chmod 0600 "$tmp_cfg"
+  mv -f "$tmp_cfg" "$CONFIG_FILE"
+  log "Migrated existing config with server.admin_public_url=\"${target_url}\"."
+}
+
 write_server_config() {
   if [[ -f "$CONFIG_FILE" && "$RECONFIGURE" -eq 0 ]]; then
-    chown "${SERVICE_USER}:${SERVICE_USER}" "$CONFIG_FILE"
+    backfill_admin_public_url
+    if id "$SERVICE_USER" >/dev/null 2>&1 && [[ "$(id -u)" -eq 0 ]]; then
+      chown "${SERVICE_USER}:${SERVICE_USER}" "$CONFIG_FILE"
+    fi
     chmod 0600 "$CONFIG_FILE"
     return 0
   fi
@@ -801,4 +958,6 @@ main() {
   print_summary
 }
 
-main "$@"
+if [[ "${TLAN_INSTALL_SH_SOURCE_ONLY:-0}" != "1" ]]; then
+  main "$@"
+fi

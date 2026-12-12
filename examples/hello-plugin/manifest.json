@@ -1,0 +1,37 @@
+{
+  "id": "hello-plugin",
+  "name": "Hello Plugin",
+  "name_zh": "示例插件 (Hello)",
+  "version": "1.0.0",
+  "api_version": 1,
+  "min_client_version": "1.5.0",
+  "repository": "https://github.com/tmkmaj/TLAN",
+  "changelog": "v1.0.0: Initial example plugin demonstrating TLAN JSON-RPC 2.0 stdio SDK.",
+  "description": "Minimal third-party TLAN plugin demonstrating out-of-process JSON-RPC 2.0 over stdio.",
+  "description_zh": "演示进程外 JSON-RPC 2.0 协议的最小第三方 TLAN 插件示例。",
+  "author": "TLAN",
+  "runtime": "external",
+  "entrypoint": "hello-plugin.exe",
+  "sandbox": "restricted",
+  "platform": "windows-amd64",
+  "mutual_required": false,
+  "capabilities": [
+    "ui.notify",
+    "ui.consent"
+  ],
+  "permissions": [
+    "ui.notify"
+  ],
+  "ui_actions": [
+    {
+      "id": "say_hello",
+      "label_zh": "发送问候 (示例插件)",
+      "label_en": "Say Hello (Example Plugin)",
+      "label_ru": "Поздороваться (пример плагина)",
+      "scope": "peer_context",
+      "require_online": false,
+      "require_mutual": false,
+      "multi_select": true
+    }
+  ]
+}
