@@ -947,6 +947,34 @@ func (c *smoothCanvas) navIcon(r win.RECT, kind string, color walk.Color) {
 			defer gpDeletePen.Call(pen)
 			c.call(gpDrawLine, c.graphics, pen, uintptr(cx), uintptr(y+int(float64(iconSize)*0.38)), uintptr(cx), uintptr(y+int(float64(iconSize)*0.74)))
 		}
+	case "plugins":
+		// Crisp 2x2 modular extension blocks with the top-right module slightly offset.
+		stroke := float32(math.Max(1.5, float64(iconSize)*0.082))
+		block := int(math.Round(float64(iconSize) * 0.34))
+		if block < 5 {
+			block = 5
+		}
+		gap := int(math.Round(float64(iconSize) * 0.14))
+		if gap < 2 {
+			gap = 2
+		}
+		ox := cx - block - gap/2
+		oy := cy - block - gap/2 + 1
+		rad := int(math.Max(2, math.Round(float64(block)*0.28)))
+		col := color
+		drawMod := func(bx, by int, filled bool) {
+			rect := win.RECT{Left: int32(bx), Top: int32(by), Right: int32(bx + block), Bottom: int32(by + block)}
+			if filled {
+				c.roundedAlphaStroke(rect, rad, col, 64, &col, stroke)
+			} else {
+				c.roundedAlphaStroke(rect, rad, col, 0, &col, stroke)
+			}
+		}
+		drawMod(ox, oy, false)
+		drawMod(ox, oy+block+gap, false)
+		drawMod(ox+block+gap, oy+block+gap, false)
+		// Detached upper-right extension module signals installable plugins cleanly.
+		drawMod(ox+block+gap+2, oy-2, true)
 	case "admin":
 		pen := c.pen(color, float32(math.Max(1.6, float64(iconSize)*0.085)))
 		if pen != 0 {
