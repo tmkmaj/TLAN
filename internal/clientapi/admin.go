@@ -39,22 +39,26 @@ type AdminOverview struct {
 	RelaySessions  int     `json:"relay_sessions"`
 	FRPStatus      string              `json:"frp_status"`
 	FRPLeaseCount  int                 `json:"frp_lease_count"`
-	FRPPortStart   int                 `json:"frp_port_start"`
-	FRPPortEnd     int                 `json:"frp_port_end"`
-	ServerDisplay  ServerDisplayConfig `json:"server_display"`
+	FRPPortStart   int                      `json:"frp_port_start"`
+	FRPPortEnd     int                      `json:"frp_port_end"`
+	ServerDisplay  ServerDisplayConfig      `json:"server_display"`
+	ChannelPlugins core.ChannelPluginConfig `json:"channel_plugins"`
+	ClientRelease  *core.ClientRelease      `json:"client_release,omitempty"`
 }
 
 type AdminMember struct {
-	ID         string    `json:"id"`
-	Name       string    `json:"name"`
-	VirtualIP  string    `json:"virtual_ip"`
-	Online     bool      `json:"online"`
-	Blocked    bool      `json:"blocked"`
-	Forwarding *bool     `json:"forwarding,omitempty"`
-	JoinedAt   time.Time `json:"joined_at"`
-	LastSeen   time.Time `json:"last_seen"`
-	RelayCount int       `json:"relay_count"`
-	FRPLeases  int       `json:"frp_leases"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	VirtualIP        string    `json:"virtual_ip"`
+	Online           bool      `json:"online"`
+	Blocked          bool      `json:"blocked"`
+	Forwarding       *bool     `json:"forwarding,omitempty"`
+	JoinedAt         time.Time `json:"joined_at"`
+	LastSeen         time.Time `json:"last_seen"`
+	RelayCount       int       `json:"relay_count"`
+	FRPLeases        int       `json:"frp_leases"`
+	ClientVersion    string    `json:"client_version,omitempty"`
+	InstalledPlugins []string  `json:"installed_plugins,omitempty"`
 }
 
 type AdminMembers struct {
@@ -175,6 +179,20 @@ func (c *AdminClient) request(method, path string, body any, target any) error {
 		return fmt.Errorf("control service unavailable: %w", err)
 	}
 	defer resp.Body.Close()
+	return decodeAdminResponse(resp, target)
+}
+
+func (c *AdminClient) streamingHTTPClient() *http.Client {
+	base := c.HTTP
+	if base == nil {
+		base = http.DefaultClient
+	}
+	cloned := *base
+	cloned.Timeout = 0
+	return &cloned
+}
+
+func decodeAdminResponse(resp *http.Response, target any) error {
 	var envelope struct {
 		OK        bool            `json:"ok"`
 		Data      json.RawMessage `json:"data"`

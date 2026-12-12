@@ -45,14 +45,15 @@ type Network struct {
 }
 
 type Device struct {
-	Forwarding *bool     `json:"forwarding,omitempty"`
-	ID         string    `json:"id"`
-	Name       string    `json:"name"`
-	VirtualIP  string    `json:"virtual_ip"`
-	Online     bool      `json:"online"`
-	JoinedAt   time.Time `json:"joined_at"`
-	PublicKey  string    `json:"public_key,omitempty"`
-	LastSeen   time.Time `json:"last_seen"`
+	Forwarding       *bool     `json:"forwarding,omitempty"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	VirtualIP        string    `json:"virtual_ip"`
+	Online           bool      `json:"online"`
+	JoinedAt         time.Time `json:"joined_at"`
+	PublicKey        string    `json:"public_key,omitempty"`
+	LastSeen         time.Time `json:"last_seen"`
+	InstalledPlugins []string  `json:"installed_plugins,omitempty"`
 }
 
 type ServerDisplayConfig struct {
@@ -73,11 +74,12 @@ type FRPBootstrapConfig struct {
 }
 
 type Membership struct {
-	Network       Network             `json:"network"`
-	Member        Device              `json:"member"`
-	Token         string              `json:"token,omitempty"`
-	Admin         bool                `json:"admin,omitempty"`
-	ServerDisplay ServerDisplayConfig `json:"server_display,omitempty"`
+	Network        Network                  `json:"network"`
+	Member         Device                   `json:"member"`
+	Token          string                   `json:"token,omitempty"`
+	Admin          bool                     `json:"admin,omitempty"`
+	ServerDisplay  ServerDisplayConfig      `json:"server_display,omitempty"`
+	ChannelPlugins core.ChannelPluginConfig `json:"channel_plugins,omitempty"`
 }
 
 // NewIdempotencyKey generates a URL-safe random token for idempotent enrollment retries.
@@ -99,8 +101,35 @@ func (c *Client) EnrollWithIdempotencyKey(code string, device core.RegisterDevic
 	if strings.TrimSpace(idempotencyKey) != "" {
 		payload["idempotency_key"] = strings.TrimSpace(idempotencyKey)
 	}
-	if err := c.request(http.MethodPost, "/api/v1/enroll", payload, &sealed); err != nil {
-		return Membership{}, err
+	err := c.request(http.MethodPost, "/api/v1/enroll", payload, &sealed)
+	if err != nil {
+		// When re-enrolling an already-registered device without an active
+		// member token (e.g. after being kicked or after a dropped initial
+		// response across server restart), prove possession of the device's
+		// X25519 private key via the single-use challenge endpoint. Older
+		// servers without /api/v1/enroll/challenge cleanly return the original
+		// 409 error for backward compatibility.
+		var httpErr *HTTPError
+		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusConflict && strings.TrimSpace(privateKey) != "" {
+			var challenge core.EnrollmentChallenge
+			chalReq := map[string]any{"code": code, "device": device}
+			if chalErr := c.request(http.MethodPost, "/api/v1/enroll/challenge", chalReq, &challenge); chalErr == nil {
+				if proof, proofErr := core.ComputeEnrollmentProof(privateKey, device, challenge); proofErr == nil {
+					retryPayload := map[string]any{"code": code, "device": device, "proof": proof}
+					if strings.TrimSpace(idempotencyKey) != "" {
+						retryPayload["idempotency_key"] = strings.TrimSpace(idempotencyKey)
+					}
+					if retryErr := c.request(http.MethodPost, "/api/v1/enroll", retryPayload, &sealed); retryErr == nil {
+						err = nil
+					} else {
+						err = retryErr
+					}
+				}
+			}
+		}
+		if err != nil {
+			return Membership{}, err
+		}
 	}
 	plain, err := enrollment.Open(privateKey, sealed)
 	if err != nil {
@@ -362,13 +391,32 @@ func (c *Client) doRequest(ctx context.Context, httpClient *http.Client, method,
 		return &networkRequestError{err: err}
 	}
 	defer resp.Body.Close()
-	if serverVer := strings.TrimSpace(resp.Header.Get("X-Server-Version")); serverVer != "" && strings.TrimSpace(c.AgentVersion) != "" {
-		if err := core.MajorMinorCompatible(serverVer, c.AgentVersion); err != nil {
-			return err
-		}
-	}
+	serverVer := strings.TrimSpace(resp.Header.Get("X-Server-Version"))
+	clientVer := strings.TrimSpace(c.AgentVersion)
 	var envelope struct {
 		Error string `json:"error"`
+	}
+	if resp.StatusCode == http.StatusUpgradeRequired {
+		_ = json.NewDecoder(resp.Body).Decode(&envelope)
+		if envelope.Error == "" {
+			envelope.Error = resp.Status
+		}
+		return &VersionMismatchError{
+			ServerVersion: serverVer,
+			ClientVersion: clientVer,
+			Message:       envelope.Error,
+			StatusCode:    resp.StatusCode,
+			httpErr:       &HTTPError{StatusCode: resp.StatusCode, Message: envelope.Error},
+		}
+	}
+	if serverVer != "" && clientVer != "" {
+		if err := core.MajorMinorCompatible(serverVer, clientVer); err != nil {
+			return &VersionMismatchError{
+				ServerVersion: serverVer,
+				ClientVersion: clientVer,
+				Message:       err.Error(),
+			}
+		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_ = json.NewDecoder(resp.Body).Decode(&envelope)
@@ -386,12 +434,35 @@ func (c *Client) doRequest(ctx context.Context, httpClient *http.Client, method,
 	return nil
 }
 
+func (c *Client) streamingHTTPClient() *http.Client {
+	base := c.HTTP
+	if base == nil {
+		base = http.DefaultClient
+	}
+	cloned := *base
+	cloned.Timeout = 0
+	return &cloned
+}
+
+func (c *Client) setAuthHeaders(req *http.Request) {
+	if c.AgentVersion != "" {
+		req.Header.Set("X-Client-Version", c.AgentVersion)
+	}
+	if c.Token != "" {
+		if strings.HasPrefix(c.Token, "member_") {
+			req.Header.Set("Authorization", "Bearer "+c.Token)
+		} else {
+			req.Header.Set("X-Admin-Token", c.Token)
+		}
+	}
+}
+
 func requestRetryable(method, path string) bool {
 	switch method {
 	case http.MethodGet, http.MethodHead:
 		return true
 	case http.MethodPost:
-		for _, suffix := range []string{"/heartbeat", "/candidates", "/forwarding"} {
+		for _, suffix := range []string{"/heartbeat", "/candidates", "/forwarding", "/plugins"} {
 			if strings.HasSuffix(path, suffix) {
 				return true
 			}
