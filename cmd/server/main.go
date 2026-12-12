@@ -56,16 +56,18 @@ func run() error {
 	if err := cfg.EnsureDataDir(); err != nil {
 		return err
 	}
-	store, err := storage.Open(cfg.StateFile())
+	store, frpStore, err := openServerStores(cfg)
 	if err != nil {
-		return err
-	}
-	if err := store.AcquireProcessLock(); err != nil {
 		return err
 	}
 	defer func() {
 		if closeErr := store.Close(); closeErr != nil {
 			slog.Warn("release state store lock failed", "error", closeErr)
+		}
+	}()
+	defer func() {
+		if frpStore != nil {
+			_ = frpStore.Close()
 		}
 	}()
 	if cfg.Network.JoinCode != "" {
@@ -80,26 +82,8 @@ func run() error {
 			return fmt.Errorf("configure server display: %w", err)
 		}
 	}
-	var frpStore *frpauth.Store
 	var frpPlugin *http.Server
-	if cfg.FRP.EffectiveMode() == frpauth.ModeManaged {
-		opts := frpAuthOptions(cfg)
-		if store.HasFRPPortRange() || len(opts.AllowedPorts) == 0 {
-			portRange := store.FRPPortRange()
-			opts.AllowedPorts = []frpauth.PortRange{{Start: portRange.Start, End: portRange.End}}
-		}
-		frpStore, err = frpauth.NewStore(opts)
-		if err != nil {
-			return fmt.Errorf("open managed FRP authorization store: %w", err)
-		}
-		if err := frpStore.AcquireProcessLock(); err != nil {
-			return fmt.Errorf("lock managed FRP authorization store: %w", err)
-		}
-		defer func() {
-			if frpStore != nil {
-				_ = frpStore.Close()
-			}
-		}()
+	if frpStore != nil {
 		pluginListener, err := net.Listen("tcp", cfg.FRP.PluginListen)
 		if err != nil {
 			return fmt.Errorf("listen for managed FRP plugin: %w", err)
@@ -185,6 +169,11 @@ func run() error {
 		ServerVersion:          core.CurrentVersion,
 		RequireMajorMinorMatch: true,
 		DataDirSummary:         dataDirSummary(cfg.Storage.DataDir),
+		PluginsDir:             cfg.PluginsDir(),
+		ReleasesDir:            cfg.ReleasesDir(),
+	}
+	if err := service.SeedClientReleasesFromDisk(); err != nil {
+		slog.Warn("seed client releases from disk failed", "releases_dir", cfg.ReleasesDir(), "error", err)
 	}
 	controlServer := &http.Server{Addr: cfg.Server.Listen, Handler: service.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32 * 1024}
 	// TLSNextProto disables HTTP/2 for the native HTTP/1.1 Upgrade relay.
@@ -214,6 +203,7 @@ func run() error {
 	var adminServer *http.Server
 	var adminDone <-chan error
 	if adminNet != nil {
+		control.WarnAdminPublicURLConfig(cfg.Server.AdminListen, cfg.Server.AdminPublicURL, adminTLS, cfg.Server.Listen, cfg.Server.TLSCert != "")
 		adminServer = &http.Server{
 			Handler:           service.AdminHandlerWithOptions(cfg.Security.AdminToken, adminTLS, cfg.Server.AdminListen, cfg.Server.AdminPublicURL),
 			ReadHeaderTimeout: 10 * time.Second,
@@ -336,6 +326,27 @@ func isLoopbackAddress(address string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+func openServerStores(cfg config.Config) (*storage.Store, *frpauth.Store, error) {
+	store, err := storage.OpenLocked(cfg.StateFile())
+	if err != nil {
+		return nil, nil, err
+	}
+	if cfg.FRP.EffectiveMode() != frpauth.ModeManaged {
+		return store, nil, nil
+	}
+	opts := frpAuthOptions(cfg)
+	if store.HasFRPPortRange() || len(opts.AllowedPorts) == 0 {
+		portRange := store.FRPPortRange()
+		opts.AllowedPorts = []frpauth.PortRange{{Start: portRange.Start, End: portRange.End}}
+	}
+	frpStore, err := frpauth.NewLockedStore(opts)
+	if err != nil {
+		_ = store.Close()
+		return nil, nil, fmt.Errorf("open managed FRP authorization store: %w", err)
+	}
+	return store, frpStore, nil
 }
 
 func frpAuthOptions(cfg config.Config) frpauth.Options {

@@ -1,11 +1,17 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/private-radminlan/lanmesh/internal/config"
+	"github.com/private-radminlan/lanmesh/internal/filelock"
+	"github.com/private-radminlan/lanmesh/internal/frpauth"
 )
 
 func TestAdminListenerDisabled(t *testing.T) {
@@ -95,5 +101,76 @@ func TestAdminListenerReportsAddressInUse(t *testing.T) {
 	cfg.Server.AdminListen = blocker.Addr().String()
 	if _, _, err := adminListener(cfg); err == nil || !strings.Contains(err.Error(), "listen for admin console") {
 		t.Fatalf("address-in-use error = %v", err)
+	}
+}
+
+func TestOpenServerStoresSecondInstanceLeavesDiskUntouched(t *testing.T) {
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	leasePath := filepath.Join(dirA, "frp-leases.json")
+
+	cfgA := config.Config{
+		Storage: config.StorageConfig{DataDir: dirA},
+		FRP: config.FRPConfig{
+			Mode:           frpauth.ModeManaged,
+			ServerID:       "frps-test-1",
+			CoreVersion:    "0.71.1",
+			LeaseStateFile: leasePath,
+			AllowedPorts:   config.FRPPortList("30000-30099"),
+		},
+	}
+	storeA, frpA, err := openServerStores(cfgA)
+	if err != nil {
+		t.Fatalf("openServerStores A: %v", err)
+	}
+	defer storeA.Close()
+	defer frpA.Close()
+
+	if _, err := storeA.EnsurePrivateNetwork("TestNet", "join-code-1234", "10.240.0.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := frpA.Issue("net-a", "dev-a", "frps-test-1", []frpauth.Rule{
+		{ID: "r1", ProxyName: "tlan_r1", Type: "tcp", RemotePort: 30001, BindPort: 8080},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	leaseBefore, err := os.ReadFile(leasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateBefore, err := os.ReadFile(cfgA.StateFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Instance B with same data_dir and narrower FRP allowed_ports fails on state.json.lock immediately.
+	cfgBSameDir := cfgA
+	cfgBSameDir.FRP.AllowedPorts = config.FRPPortList("30050-30099")
+	if _, _, err := openServerStores(cfgBSameDir); !errors.Is(err, filelock.ErrLocked) {
+		t.Fatalf("second openServerStores (same dir) = %v, want filelock.ErrLocked", err)
+	}
+
+	// Instance C with separate data_dir but same frp.lease_state_file and narrower allowed_ports
+	// must fail on frp-leases.json.lock BEFORE reconciling/revoking active leases!
+	cfgBSharedFRP := cfgA
+	cfgBSharedFRP.Storage.DataDir = dirB
+	cfgBSharedFRP.FRP.AllowedPorts = config.FRPPortList("30050-30099")
+	if _, _, err := openServerStores(cfgBSharedFRP); !errors.Is(err, filelock.ErrLocked) {
+		t.Fatalf("second openServerStores (shared frp) = %v, want filelock.ErrLocked", err)
+	}
+
+	leaseAfter, err := os.ReadFile(leasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(leaseBefore, leaseAfter) {
+		t.Fatalf("rejected second server modified frp-leases.json:\nbefore=%s\nafter=%s", leaseBefore, leaseAfter)
+	}
+	stateAfter, err := os.ReadFile(cfgA.StateFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stateBefore, stateAfter) {
+		t.Fatalf("rejected second server modified state.json")
 	}
 }
