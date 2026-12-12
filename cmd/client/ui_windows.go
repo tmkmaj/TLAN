@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -49,6 +51,7 @@ const (
 	pageJoin = iota
 	pagePower
 	pageFRP
+	pagePlugins
 	pageAdmin
 )
 
@@ -382,12 +385,20 @@ func (a *desktop) build() error {
 		LastColumnStretched:         true,
 		SelectionHiddenWithoutFocus: true,
 		AlternatingRowBG:            true,
-		OnItemActivated:             a.copySelectedPeerIP,
+		OnItemActivated:       a.copySelectedPeerIP,
+		OnCurrentIndexChanged: a.updatePeerContextMenuState,
+		OnMouseDown: func(_, _ int, button walk.MouseButton) {
+			if button == walk.RightButton {
+				a.updatePeerContextMenuState()
+			}
+		},
 		OnMouseUp: func(_, _ int, button walk.MouseButton) {
 			a.handlePeerTableMouseUp(button)
 		},
 		ContextMenuItems: []MenuItem{
 			Action{AssignTo: &a.peerCopyMenuAction, Text: tr("复制虚拟 IP", "Copy Virtual IP"), OnTriggered: a.copySelectedPeerIP},
+			Action{AssignTo: &a.peerSendFileMenuAction, Text: tr("发送文件…", "Send File…"), Visible: false, Enabled: false, OnTriggered: a.sendFileToSelectedPeer},
+			Action{AssignTo: &a.peerRemoteDesktopMenuAction, Text: tr("远程控制…", "Remote Control…"), Visible: false, Enabled: false, OnTriggered: a.remoteControlSelectedPeer},
 			Separator{},
 			Action{AssignTo: &a.peerRefreshMenuAction, Text: tr("刷新成员", "Refresh Members"), OnTriggered: a.refreshMembers},
 		},
@@ -495,9 +506,13 @@ func (a *desktop) build() error {
 	}}
 
 	frpPage := a.buildFRPPage()
+	a.pluginsUI = newPluginsPanel(a)
+	pluginsPage := a.pluginsUI.view()
 	a.admin = newAdminPanel(a)
 	adminPage := a.admin.view()
 
+	pluginsNav := navButton(&a.railPlugins, "plugins", tr("插件", "Plugins"), func() bool { return a.page == pagePlugins && a.railSelection == 0 }, a.openPlugins)
+	pluginsNav.Visible = !a.isPluginMenuHidden()
 	adminNav := navButton(&a.railAdmin, "admin", tr("管理面板", "Admin Panel"), func() bool { return a.page == pageAdmin && a.railSelection == 0 }, func() {
 		if !a.adminMode {
 			return
@@ -516,7 +531,7 @@ func (a *desktop) build() error {
 		Action{AssignTo: &a.menuLeaveAction, Text: tr("退出当前网络", "Leave Network"), OnTriggered: a.leaveNetwork},
 	}
 
-	brandZone := Composite{MinSize: Size{Width: 236}, MaxSize: Size{Width: 236}, Background: SolidColorBrush{Color: uiSidebar}, Layout: HBox{MarginsZero: true, Spacing: 10}, Children: []Widget{
+	brandZone := Composite{MinSize: Size{Width: 184}, MaxSize: Size{Width: 184}, Background: SolidColorBrush{Color: uiSidebar}, Layout: HBox{MarginsZero: true, Spacing: 10}, Children: []Widget{
 		a.brandLogoView(36, func() walk.Color { return uiSidebar }),
 		Composite{Background: SolidColorBrush{Color: uiSidebar}, Layout: VBox{MarginsZero: true, Spacing: 1}, Children: []Widget{
 			Label{Text: appName, TextColor: uiInk, Font: uiFont(10, true), NoPrefix: true},
@@ -533,10 +548,11 @@ func (a *desktop) build() error {
 			a.showPage(pagePower)
 		}),
 		navButton(&a.railFRP, "frp", tr("端口映射", "Port Mapping"), func() bool { return a.page == pageFRP && a.railSelection == 0 }, a.openFRP),
+		pluginsNav,
 		adminNav,
 		HSpacer{StretchFactor: 1},
 	}}
-	utilityZone := Composite{MinSize: Size{Width: 236}, MaxSize: Size{Width: 236}, Background: SolidColorBrush{Color: uiSidebar}, Layout: HBox{MarginsZero: true, Spacing: 8}, Children: []Widget{
+	utilityZone := Composite{MinSize: Size{Width: 224}, Background: SolidColorBrush{Color: uiSidebar}, Layout: HBox{MarginsZero: true, Spacing: 8}, Children: []Widget{
 		HSpacer{StretchFactor: 1},
 		navButton(&a.railDiag, "diag", tr("连接诊断", "Diagnostics"), nil, a.diagnose),
 		settingsNav,
@@ -552,25 +568,31 @@ func (a *desktop) build() error {
 		MaxSize:    Size{Height: 1},
 		Background: SolidColorBrush{Color: uiBorder},
 	}
-	contentHost := Composite{StretchFactor: 1, Background: SolidColorBrush{Color: uiBackground}, Layout: VBox{MarginsZero: true, SpacingZero: true, Alignment: AlignHNearVNear}, Children: []Widget{powerPage, frpPage, adminPage}}
+	contentHost := Composite{StretchFactor: 1, Background: SolidColorBrush{Color: uiBackground}, Layout: VBox{MarginsZero: true, SpacingZero: true, Alignment: AlignHNearVNear}, Children: []Widget{powerPage, frpPage, pluginsPage, adminPage}}
 	shellPage := Composite{AssignTo: &a.shellPage, Visible: false, StretchFactor: 1, Background: SolidColorBrush{Color: uiBackground}, Layout: VBox{MarginsZero: true, SpacingZero: true, Alignment: AlignHNearVNear}, Children: []Widget{topDeck, deckDivider, contentHost}}
 
 	err = (MainWindow{AssignTo: &a.window, Title: windowTitle, Icon: icon, Visible: !a.startHidden, Size: Size{Width: 1020, Height: 720}, MinSize: Size{Width: 940, Height: 620}, OnSizeChanged: a.handleWindowResized, Font: uiFont(10, false), Background: SolidColorBrush{Color: uiBackground}, Layout: VBox{MarginsZero: true, SpacingZero: true, Alignment: AlignHNearVNear}, Children: []Widget{
 		joinPage, shellPage,
-		Composite{AssignTo: &a.notice, Visible: false, Background: SolidColorBrush{Color: uiBlueSoft}, Layout: HBox{Margins: Margins{Left: 22, Top: 12, Right: 22, Bottom: 12}, Spacing: 12}, Children: []Widget{
-			Label{Text: "!", TextColor: uiOnAccent, Font: uiFont(10, true), TextAlignment: AlignCenter, MinSize: Size{Width: 22, Height: 22}, MaxSize: Size{Width: 22, Height: 22}, Background: SolidColorBrush{Color: uiBlue}, NoPrefix: true},
-			Composite{StretchFactor: 1, Background: SolidColorBrush{Color: uiBlueSoft}, Layout: VBox{MarginsZero: true, Spacing: 2}, Children: []Widget{
-				Label{AssignTo: &a.noticeTitle, TextColor: uiInk, Font: uiFont(10, true), NoPrefix: true},
-				Label{AssignTo: &a.noticeMessage, MinSize: Size{Width: 320}, TextColor: uiMuted, Font: uiFont(9, false), NoPrefix: true, EllipsisMode: EllipsisEnd},
+		Composite{AssignTo: &a.notice, Visible: false, Background: SolidColorBrush{Color: uiBlueSoft}, Layout: VBox{MarginsZero: true, SpacingZero: true}, Children: []Widget{
+			Composite{MinSize: Size{Height: 1}, MaxSize: Size{Height: 1}, Background: SolidColorBrush{Color: uiBorder}},
+			Composite{Background: SolidColorBrush{Color: uiBlueSoft}, Layout: HBox{Margins: Margins{Left: 22, Top: 12, Right: 22, Bottom: 12}, Spacing: 12, Alignment: AlignHNearVCenter}, Children: []Widget{
+				newAlertBadgeView(&a.noticeBadge, 28, alertError, func() walk.Color { return uiBlueSoft }),
+				Composite{StretchFactor: 1, Background: SolidColorBrush{Color: uiBlueSoft}, Layout: VBox{MarginsZero: true, Spacing: 3}, Children: []Widget{
+					Label{AssignTo: &a.noticeTitle, TextColor: uiInk, Font: uiFont(10, true), NoPrefix: true, EllipsisMode: EllipsisEnd},
+					newWrappedTextView(&a.noticeMessage, "", uiFont(9, false), func() walk.Color { return mixColor(uiInk, uiMuted, 0.22) }, func() walk.Color { return uiBlueSoft }, 640, 3),
+				}},
+				compactButton(&a.noticeDetailButton, tr("详情", "Details"), btnSecondary, 82, a.showErrorDetails),
+				compactButton(&a.noticeDismissButton, tr("收起", "Dismiss"), btnGhost, 74, a.dismissNotice),
 			}},
-			compactButton(&a.noticeDetailButton, tr("详情", "Details"), btnSecondary, 74, a.showErrorDetails),
-			compactButton(&a.noticeDismissButton, tr("收起", "Dismiss"), btnGhost, 74, a.dismissNotice),
 		}},
 		Label{AssignTo: &a.status, Visible: false},
 	}}).Create()
 	if err != nil {
 		icon.Dispose()
 		return err
+	}
+	if a.notice != nil {
+		a.notice.SizeChanged().Attach(a.syncNoticeMessageHeight)
 	}
 	if a.joinBlueprint != nil {
 		a.joinBlueprint.SetPaintMode(walk.PaintNoErase)
@@ -668,6 +690,12 @@ func (a *desktop) build() error {
 		if a.peerCopyMenuAction != nil {
 			_ = a.peerCopyMenuAction.SetText(tr("复制虚拟 IP", "Copy Virtual IP"))
 		}
+		if a.peerSendFileMenuAction != nil {
+			_ = a.peerSendFileMenuAction.SetText(tr("发送文件…", "Send File…"))
+		}
+		if a.peerRemoteDesktopMenuAction != nil {
+			_ = a.peerRemoteDesktopMenuAction.SetText(tr("远程控制…", "Remote Control…"))
+		}
 		if a.peerRefreshMenuAction != nil {
 			_ = a.peerRefreshMenuAction.SetText(tr("刷新成员", "Refresh Members"))
 		}
@@ -680,6 +708,11 @@ func (a *desktop) build() error {
 			_ = a.railFRP.SetText(tr("端口映射", "Port Mapping"))
 			applyNavButtonSize(a.railFRP, "frp")
 			_ = a.railFRP.Invalidate()
+		}
+		if a.railPlugins != nil {
+			_ = a.railPlugins.SetText(tr("插件", "Plugins"))
+			applyNavButtonSize(a.railPlugins, "plugins")
+			_ = a.railPlugins.Invalidate()
 		}
 		if a.engine == nil {
 			setLabelIfChanged(a.trafficUp, formatTrafficLine(true, 0, 0))
@@ -734,6 +767,10 @@ func (a *desktop) build() error {
 	a.window.Disposing().Attach(icon.Dispose)
 	styleFramelessTable(a.peers)
 	a.configureFRPTable()
+	if a.pluginsUI != nil {
+		a.pluginsPage = a.pluginsUI.page
+		a.pluginsUI.postBuild()
+	}
 	if a.admin != nil {
 		styleFramelessTable(a.admin.table)
 	}
@@ -792,6 +829,7 @@ func (a *desktop) invalidateRail() {
 	}
 	setState(a.railPower, navState(a.page == pagePower && a.railSelection == 0))
 	setState(a.railFRP, navState(a.page == pageFRP && a.railSelection == 0))
+	setState(a.railPlugins, navState(a.page == pagePlugins && a.railSelection == 0))
 	setState(a.railAdmin, navState(a.page == pageAdmin && a.railSelection == 0))
 	setState(a.railMore, walk.AccStateFocusable|walk.AccStateHasPopup)
 }
@@ -816,7 +854,11 @@ func (a *desktop) showVersionInfo() {
 			Label{Text: appName, TextColor: uiInk, Font: uiFont(16, true), TextAlignment: AlignCenter, NoPrefix: true},
 			Label{Text: tr("版本 ", "Version ") + appVersion, TextColor: uiBlue, Font: uiFont(10, true), TextAlignment: AlignCenter, NoPrefix: true},
 			VSpacer{StretchFactor: 1},
-			Composite{Background: SolidColorBrush{Color: uiWhite}, Layout: HBox{MarginsZero: true}, Children: []Widget{
+			Composite{Background: SolidColorBrush{Color: uiWhite}, Layout: HBox{MarginsZero: true, Spacing: 8}, Children: []Widget{
+				actionButton(nil, tr("检查更新", "Check Updates"), false, 118, func() {
+					dlg.Accept()
+					a.checkForUpdatesManual()
+				}),
 				HSpacer{},
 				actionButton(&closeButton, tr("关闭", "Close"), true, 92, func() { dlg.Accept() }),
 			}},
@@ -1159,12 +1201,18 @@ func (a *desktop) showPage(page int) {
 	if page == pageAdmin && !a.adminMode {
 		page = pagePower
 	}
+	if page == pagePlugins && a.isPluginMenuHidden() {
+		page = pagePower
+	}
 	a.window.SetSuspended(true)
 	shellVisible := page != pageJoin
 	a.joinPage.SetVisible(!shellVisible)
 	a.shellPage.SetVisible(shellVisible)
 	a.powerPage.SetVisible(shellVisible && page == pagePower)
 	a.frpPage.SetVisible(shellVisible && page == pageFRP)
+	if a.pluginsUI != nil && a.pluginsUI.page != nil {
+		a.pluginsUI.page.SetVisible(shellVisible && page == pagePlugins)
+	}
 	if a.admin != nil && a.admin.page != nil {
 		a.admin.page.SetVisible(shellVisible && page == pageAdmin)
 	}
@@ -1185,6 +1233,11 @@ func (a *desktop) showPage(page int) {
 			a.frpToggleButton.SetFocus()
 		}
 		a.refreshFRP()
+	case pagePlugins:
+		if a.pluginsUI != nil {
+			a.pluginsUI.refreshCatalog()
+			a.pluginsUI.refreshFileTransferView()
+		}
 	case pageAdmin:
 		if a.admin != nil {
 			a.admin.refreshData()
@@ -1361,46 +1414,536 @@ func (a *desktop) showErrorWithAPI(action string, err error, api *clientapi.Clie
 	case "网络成员已满", "虚拟网段格式不正确":
 		f.Message = "请联系服务器管理员调整网络配置。"
 	}
-	a.showNotice(f)
+	level := alertError
+	if errors.Is(err, context.Canceled) {
+		level = alertWarning
+	}
+	a.showNoticeWithLevel(f, level)
 }
+func (a *desktop) syncNoticeMessageHeight() {
+	if a.noticeMessage == nil || a.notice == nil || a.notice.IsDisposed() || !widgetOwnVisible(a.notice) {
+		return
+	}
+	w := a.notice.ClientBoundsPixels().Width
+	if w <= 0 && a.window != nil && !a.window.IsDisposed() {
+		w = a.window.ClientBoundsPixels().Width
+	}
+	dpi := a.notice.DPI()
+	reserved := walk.IntFrom96DPI(22+22+28+12+12+82+12+74+8, dpi)
+	textW := w - reserved
+	if minW := walk.IntFrom96DPI(320, dpi); textW < minW {
+		textW = minW
+	}
+	if a.noticeMessage.SyncHeightForWidth(textW) {
+		if a.window != nil && !a.window.IsDisposed() {
+			a.window.RequestLayout()
+		}
+	}
+}
+
 func (a *desktop) showNotice(f clientui.Feedback) {
+	a.showNoticeWithLevel(f, inferAlertLevel(f.Title, f.Message, f.Detail))
+}
+
+func (a *desktop) showNoticeWithLevel(f clientui.Feedback, level alertLevel) {
 	a.feedback = f
-	a.noticeTitle.SetText(f.Title)
-	a.noticeMessage.SetText(f.Message)
+	a.feedbackLevel = level
+	if a.noticeBadge != nil {
+		a.noticeBadge.SetLevel(level)
+	}
+	if a.noticeTitle != nil {
+		_ = a.noticeTitle.SetText(f.Title)
+	}
+	if a.noticeMessage != nil {
+		a.noticeMessage.SetText(f.Message)
+	}
 	a.notice.SetVisible(true)
+	a.syncNoticeMessageHeight()
 	a.status.SetText(f.Title)
 	a.requestCleanRelayout()
 }
+
 func (a *desktop) dismissNotice() {
 	a.notice.SetVisible(false)
 	a.feedback = clientui.Feedback{}
+	a.feedbackLevel = alertError
 	a.requestCleanRelayout()
 }
+
 func (a *desktop) showErrorDetails() {
 	if a.feedback.Title != "" {
 		detail := a.feedback.Detail
 		if detail == "" {
 			detail = tr("没有额外技术详情。", "No additional technical details.")
 		}
-		a.showTextDialog(a.feedback.Title, a.feedback.Message, detail)
+		level := a.feedbackLevel
+		if level == alertInfo {
+			// Guard against stale info level on error details: re-check title/message.
+			level = inferAlertLevel(a.feedback.Title, a.feedback.Message, a.feedback.Detail)
+		}
+		a.showAlertDialog(a.window, level, a.feedback.Title, a.feedback.Message, detail)
 	}
 }
-func (a *desktop) showTextDialog(title, message, detail string) {
-	detail = clientui.RedactLang(currentLang(), detail, a.api.Token, a.adminToken)
+
+func inferAlertLevel(title, message, detail string) alertLevel {
+	lowerTitle := strings.ToLower(strings.TrimSpace(title))
+	lowerMsg := strings.ToLower(strings.TrimSpace(message))
+	lowerDetail := strings.ToLower(strings.TrimSpace(detail))
+
+	// 1. Purely informational exact titles / raw log views ONLY.
+	// Never match substring "version" here, otherwise error titles like
+	// "Incompatible Version" render a blue "i" instead of an exclamation mark!
+	switch lowerTitle {
+	case "版本信息", "version", "версия", "关于", "about", "о программе":
+		return alertInfo
+	}
+	for _, kw := range []string{"原始日志", "raw diagnostic", "raw log", "исходный журнал", "исходные логи"} {
+		if strings.Contains(lowerTitle, kw) {
+			return alertInfo
+		}
+	}
+
+	// 2. Non-fatal user pre-conditions & explicit cancellations -> amber "!" across ZH/EN/RU.
+	for _, kw := range []string{
+		"操作已取消", "请先", "请输入", "请补全", "暂无可诊断", "未选择", "穿透配置已更新", "已取消",
+		"operation canceled", "disconnect ", "stop ", " first", " required", "nothing to diagnose",
+		"missing network fields", "no targets selected", "port mapping config changed", "canceled", "cancelled",
+		"операция отменена", "сначала", "требуется", "заполните обязательные поля",
+		"нет активных подключений", "настройки проброса портов изменились", "отмен",
+	} {
+		if strings.Contains(lowerTitle, kw) {
+			return alertWarning
+		}
+	}
+
+	// 3. Errors & failures -> unified red "!" across ZH, EN, and RU.
+	for _, kw := range []string{
+		// Chinese stems
+		"失败", "异常", "错误", "无法", "中断", "超时", "冲突", "不兼容", "拒绝",
+		"未通过", "不可用", "不可达", "找不到", "占用", "已满", "没有足够", "不支持",
+		"未安装", "没有安装", "不正确", "已失效", "已撤销", "已退出", "已激活", "太短",
+		"有误", "无效", "未同步", "残留", "不完整", "频繁", "尚未启用", "不在允许", "超出",
+		// English stems
+		"error", "fail", "unable", "cannot", "can't", "timeout", "timed out",
+		"conflict", "incompatible", "denied", "rejected", "untrusted", "revoked",
+		"expired", "unreachable", "unavailable", "not found", "lost connection",
+		"already in use", "already enrolled", "busy", "is full", "not installed",
+		"does not have", "not allowed", "unsupported", "permission", "removed from network",
+		"too short", "too many", "unexpectedly", "incomplete", "stale",
+		"invalid", "disabled", "not connected", "offline",
+		// Russian stems
+		"ошиб", "сбой", "не уда", "несовмест", "конфликт", "недовер", "отклон",
+		"отозван", "истекл", "недоступ", "занят", "не найден", "превышен",
+		"потерян", "не установ", "неверн", "некоррект", "неподдерж", "недостаточ",
+		"исключен", "заполнен", "слишком", "отключен", "неполн", "неожидан",
+		"уже использует", "уже зарегистр", "вне разрешен",
+	} {
+		if strings.Contains(lowerTitle, kw) || strings.Contains(lowerMsg, kw) {
+			return alertError
+		}
+	}
+	if strings.Contains(lowerDetail, "error") || strings.Contains(lowerDetail, "fail") || strings.Contains(lowerDetail, "x509") {
+		return alertError
+	}
+	return alertWarning
+}
+
+func formatErrorCopyText(title, message, detail string) string {
+	var parts []string
+	if t := strings.TrimSpace(title); t != "" {
+		parts = append(parts, t)
+	}
+	if m := strings.TrimSpace(message); m != "" {
+		parts = append(parts, m)
+	}
+	if d := strings.TrimSpace(detail); d != "" {
+		parts = append(parts, d)
+	}
+	return normalizeWinNewlines(strings.Join(parts, "\n\n"))
+}
+
+type errorDialogView struct {
+	dlg        *walk.Dialog
+	badge      *alertBadge
+	titleBlock *wrappedTextBlock
+	msgBlock   *wrappedTextBlock
+	msgScroll  *walk.TextEdit
+	detailEdit *walk.TextEdit
+	copyBtn    *walk.PushButton
+	okBtn      *walk.PushButton
+}
+
+func (a *desktop) buildErrorDialog(owner walk.Form, level alertLevel, title, message, detail string) (*errorDialogView, error) {
+	cleanTitle := strings.TrimSpace(title)
+	if cleanTitle == "" {
+		cleanTitle = tr("提示", "Notice")
+	}
+	cleanMsg := strings.TrimSpace(message)
+	var secrets []string
+	if a != nil {
+		if a.api != nil && a.api.Token != "" {
+			secrets = append(secrets, a.api.Token)
+		}
+		if a.adminToken != "" {
+			secrets = append(secrets, a.adminToken)
+		}
+	}
+	cleanDetail := strings.TrimSpace(clientui.RedactLang(currentLang(), detail, secrets...))
+	hasDetail := cleanDetail != ""
+	normDetail := normalizeWinNewlines(cleanDetail)
+
+	dpi := 96
+	if owner != nil && !owner.IsDisposed() && owner.DPI() > 0 {
+		dpi = owner.DPI()
+	} else if a != nil && a.window != nil && !a.window.IsDisposed() && a.window.DPI() > 0 {
+		dpi = a.window.DPI()
+	}
+
+	dlgWidthDP := 500
+	minWidthDP := 440
+	if hasDetail {
+		dlgWidthDP = 590
+		minWidthDP = 500
+	}
+	// Estimate initial inner text column width (excluding frame, margins, 40dp icon badge and 14dp gap).
+	textColDP := dlgWidthDP - 16 - 48 - 54
+	if textColDP < 300 {
+		textColDP = 300
+	}
+	textColPx := walk.IntFrom96DPI(textColDP, dpi)
+
+	titleFont := uiFont(12, true)
+	msgFont := uiFont(10, false)
+	titleHDP := walk.IntTo96DPI(measureWrappedTextPixels(cleanTitle, titleFont, dpi, textColPx), dpi)
+	if titleHDP < 24 {
+		titleHDP = 24
+	}
+	msgHDP := 0
+	if cleanMsg != "" {
+		msgHDP = walk.IntTo96DPI(measureWrappedTextPixels(cleanMsg, msgFont, dpi, textColPx), dpi)
+		if msgHDP < 22 {
+			msgHDP = 22
+		}
+	}
+	useScrollMsg := msgHDP > 180
+	visibleMsgHDP := msgHDP
+	if useScrollMsg {
+		visibleMsgHDP = 180
+	}
+
+	headerHDP := titleHDP
+	if visibleMsgHDP > 0 {
+		headerHDP += 6 + visibleMsgHDP
+	}
+	if headerHDP < 44 {
+		headerHDP = 44
+	}
+
+	dlgHeightDP := 42 + 22 + 18 + headerHDP + 1 + 62 + 16
+	minHeightDP := 220
+	if hasDetail {
+		detailLines := strings.Count(normDetail, "\n") + 1
+		detailBoxHDP := 168
+		if detailLines <= 3 && len(normDetail) < 180 {
+			detailBoxHDP = 122
+		} else if detailLines >= 8 || len(normDetail) > 480 {
+			detailBoxHDP = 200
+		}
+		dlgHeightDP = 42 + 22 + 18 + headerHDP + 16 + 20 + 8 + detailBoxHDP + 1 + 62 + 10
+		minHeightDP = 370
+	}
+	if dlgHeightDP < minHeightDP {
+		dlgHeightDP = minHeightDP
+	}
+	if dlgHeightDP > 640 {
+		dlgHeightDP = 640
+	}
+
+	var badge *alertBadge
+	var titleBlock *wrappedTextBlock
+	var msgBlock *wrappedTextBlock
+	var msgScroll *walk.TextEdit
+	headerTextChildren := []Widget{
+		newWrappedTextView(&titleBlock, cleanTitle, titleFont, func() walk.Color { return uiInk }, func() walk.Color { return uiWhite }, textColDP, 0),
+	}
+	if cleanMsg != "" {
+		if useScrollMsg {
+			headerTextChildren = append(headerTextChildren, TextEdit{
+				AssignTo:   &msgScroll,
+				Text:       normalizeWinNewlines(cleanMsg),
+				ReadOnly:   true,
+				VScroll:    true,
+				MinSize:    Size{Height: visibleMsgHDP},
+				MaxSize:    Size{Height: visibleMsgHDP},
+				Font:       msgFont,
+				TextColor:  mixColor(uiInk, uiMuted, 0.16),
+				Background: SolidColorBrush{Color: uiWhite},
+			})
+		} else {
+			headerTextChildren = append(headerTextChildren, newWrappedTextView(&msgBlock, cleanMsg, msgFont, func() walk.Color { return mixColor(uiInk, uiMuted, 0.16) }, func() walk.Color { return uiWhite }, textColDP, 0))
+		}
+	}
+
+	bodyChildren := []Widget{
+		Composite{
+			Background: SolidColorBrush{Color: uiWhite},
+			Layout:     HBox{MarginsZero: true, Spacing: 14, Alignment: AlignHNearVNear},
+			Children: []Widget{
+				newAlertBadgeView(&badge, 40, level, func() walk.Color { return uiWhite }),
+				Composite{
+					StretchFactor: 1,
+					Background:    SolidColorBrush{Color: uiWhite},
+					Layout:        VBox{MarginsZero: true, Spacing: 6},
+					Children:      headerTextChildren,
+				},
+			},
+		},
+	}
+
+	var detailEdit *walk.TextEdit
+	if hasDetail {
+		bodyChildren = append(bodyChildren, Composite{
+			StretchFactor: 1,
+			Background:    SolidColorBrush{Color: uiWhite},
+			Layout:        VBox{MarginsZero: true, Spacing: 8},
+			Children: []Widget{
+				Label{
+					Text:      tr("技术详情", "Technical Details"),
+					TextColor: uiMuted,
+					Font:      uiFont(9, true),
+					NoPrefix:  true,
+				},
+				roundView{
+					Composite: Composite{
+						StretchFactor: 1,
+						MinSize:       Size{Height: 120},
+						Background:    SolidColorBrush{Color: uiTableAlt},
+						Layout:        VBox{Margins: Margins{Left: 14, Top: 12, Right: 8, Bottom: 12}, SpacingZero: true},
+						Children: []Widget{
+							TextEdit{
+								AssignTo:      &detailEdit,
+								Text:          normDetail,
+								ReadOnly:      true,
+								VScroll:       true,
+								StretchFactor: 1,
+								Font:          uiMonoFont(9, false),
+								TextColor:     uiInk,
+								Background:    SolidColorBrush{Color: uiTableAlt},
+							},
+						},
+					},
+					fill:   uiTableAlt,
+					radius: 10,
+					border: borderColor(uiBorder),
+				},
+			},
+		})
+	} else {
+		bodyChildren = append(bodyChildren, VSpacer{StretchFactor: 1})
+	}
+
 	var dlg *walk.Dialog
-	var closeButton *walk.PushButton
-	err := (Dialog{AssignTo: &dlg, Title: title, Icon: a.appIcon, Size: Size{Width: 620, Height: 400}, MinSize: Size{Width: 520, Height: 320}, Font: uiFont(10, false), Background: SolidColorBrush{Color: uiWhite}, Layout: VBox{Margins: Margins{Left: 24, Top: 22, Right: 24, Bottom: 22}, Spacing: 14}, CancelButton: &closeButton, DefaultButton: &closeButton, Children: []Widget{
-		heading(title),
-		TextLabel{Text: message, MinSize: Size{Width: 440}, TextColor: uiMuted, Font: uiFont(9, false)},
-		TextEdit{Text: detail, ReadOnly: true, VScroll: true, StretchFactor: 1, Font: uiMonoFont(9, false), TextColor: uiInk, Background: SolidColorBrush{Color: uiWhite}},
-		Composite{Background: SolidColorBrush{Color: uiWhite}, Layout: HBox{MarginsZero: true}, Children: []Widget{HSpacer{}, actionButton(&closeButton, tr("关闭", "Close"), false, 88, func() { dlg.Accept() })}},
-	}}).Create(a.window)
+	var copyButton, okButton *walk.PushButton
+	copyText := formatErrorCopyText(cleanTitle, cleanMsg, cleanDetail)
+	copyLabel := tr("复制详情", "Copy Details")
+	copiedLabel := tr("已复制", "Copied")
+	copyWidth := 116
+	if currentLang() == langRU {
+		copyWidth = 152
+	}
+	var copySeq uint64
+	onCopy := func() {
+		if err := walk.Clipboard().SetText(copyText); err != nil {
+			return
+		}
+		copySeq++
+		seq := copySeq
+		if copyButton != nil && !copyButton.IsDisposed() {
+			_ = copyButton.SetText(copiedLabel)
+			_ = copyButton.Invalidate()
+		}
+		time.AfterFunc(1600*time.Millisecond, func() {
+			if dlg == nil || dlg.IsDisposed() || copyButton == nil || copyButton.IsDisposed() {
+				return
+			}
+			dlg.Synchronize(func() {
+				if seq != copySeq || copyButton == nil || copyButton.IsDisposed() {
+					return
+				}
+				_ = copyButton.SetText(copyLabel)
+				_ = copyButton.Invalidate()
+			})
+		})
+	}
+
+	var appIcon *walk.Icon
+	if a != nil {
+		appIcon = a.appIcon
+	}
+
+	err := (Dialog{
+		AssignTo:      &dlg,
+		Title:         cleanTitle,
+		Icon:          appIcon,
+		Size:          Size{Width: dlgWidthDP, Height: dlgHeightDP},
+		MinSize:       Size{Width: minWidthDP, Height: minHeightDP},
+		Font:          uiFont(10, false),
+		Background:    SolidColorBrush{Color: uiWhite},
+		Layout:        VBox{MarginsZero: true, SpacingZero: true},
+		CancelButton:  &okButton,
+		DefaultButton: &okButton,
+		Children: []Widget{
+			Composite{
+				StretchFactor: 1,
+				Background:    SolidColorBrush{Color: uiWhite},
+				Layout:        VBox{Margins: Margins{Left: 24, Top: 22, Right: 24, Bottom: 18}, Spacing: 16},
+				Children:      bodyChildren,
+			},
+			Composite{MinSize: Size{Height: 1}, MaxSize: Size{Height: 1}, Background: SolidColorBrush{Color: uiBorder}},
+			Composite{
+				MinSize:    Size{Height: 62},
+				MaxSize:    Size{Height: 62},
+				Background: SolidColorBrush{Color: uiSidebar},
+				Layout:     HBox{Margins: Margins{Left: 24, Top: 14, Right: 24, Bottom: 14}, Spacing: 10},
+				Children: []Widget{
+					actionButton(&copyButton, copyLabel, false, copyWidth, onCopy),
+					HSpacer{},
+					actionButton(&okButton, tr("知道了", "OK"), true, 104, func() { dlg.Accept() }),
+				},
+			},
+		},
+	}).Create(owner)
 	if err != nil {
-		walk.MsgBox(a.window, tr("提示", "Notice"), message, walk.MsgBoxOK|walk.MsgBoxIconInformation)
+		return nil, err
+	}
+
+	if msgScroll != nil {
+		styleFramelessReadOnlyEdit(msgScroll)
+	}
+	if detailEdit != nil {
+		styleFramelessReadOnlyEdit(detailEdit)
+	}
+
+	syncHeights := func() {
+		if dlg == nil || dlg.IsDisposed() {
+			return
+		}
+		cw := dlg.ClientBoundsPixels().Width
+		if cw <= 0 {
+			return
+		}
+		curDPI := dlg.DPI()
+		colW := cw - walk.IntFrom96DPI(48+54, curDPI)
+		if minCol := walk.IntFrom96DPI(240, curDPI); colW < minCol {
+			colW = minCol
+		}
+		changed := titleBlock.SyncHeightForWidth(colW)
+		if msgBlock != nil && msgBlock.SyncHeightForWidth(colW) {
+			changed = true
+		}
+		if changed {
+			dlg.RequestLayout()
+		}
+	}
+	applyTargetSizeAndCenter := func() {
+		if dlg == nil || dlg.IsDisposed() {
+			return
+		}
+		curDPI := dlg.DPI()
+		targetW := walk.IntFrom96DPI(dlgWidthDP, curDPI)
+		targetH := walk.IntFrom96DPI(dlgHeightDP, curDPI)
+		b := dlg.BoundsPixels()
+		x, y := b.X, b.Y
+		if owner != nil && !owner.IsDisposed() {
+			ob := owner.BoundsPixels()
+			if ob.Width > 0 && ob.Height > 0 {
+				x = ob.X + (ob.Width-targetW)/2
+				y = ob.Y + (ob.Height-targetH)/2
+			}
+		}
+		var mi win.MONITORINFO
+		mi.CbSize = uint32(unsafe.Sizeof(mi))
+		if win.GetMonitorInfo(win.MonitorFromWindow(dlg.Handle(), win.MONITOR_DEFAULTTOPRIMARY), &mi) {
+			mw := int(mi.RcWork.Right - mi.RcWork.Left)
+			mh := int(mi.RcWork.Bottom - mi.RcWork.Top)
+			if targetW > mw-32 && mw > 200 {
+				targetW = mw - 32
+			}
+			if targetH > mh-32 && mh > 200 {
+				targetH = mh - 32
+			}
+			if x < int(mi.RcWork.Left)+8 {
+				x = int(mi.RcWork.Left) + 8
+			}
+			if y < int(mi.RcWork.Top)+8 {
+				y = int(mi.RcWork.Top) + 8
+			}
+			if x+targetW > int(mi.RcWork.Right)-8 {
+				x = int(mi.RcWork.Right) - 8 - targetW
+			}
+			if y+targetH > int(mi.RcWork.Bottom)-8 {
+				y = int(mi.RcWork.Bottom) - 8 - targetH
+			}
+		}
+		_ = dlg.SetBoundsPixels(walk.Rectangle{X: x, Y: y, Width: targetW, Height: targetH})
+		syncHeights()
+		dlg.RequestLayout()
+	}
+	syncHeights()
+	dlg.SizeChanged().Attach(syncHeights)
+	dlg.Starting().Attach(func() {
+		// walk.Dialog.Show shrinks the dialog to MinSizePixels before Starting;
+		// restore our target readable proportions and center cleanly over owner.
+		applyTargetSizeAndCenter()
+		if okButton != nil && !okButton.IsDisposed() {
+			_ = okButton.SetFocus()
+		}
+		if detailEdit != nil && !detailEdit.IsDisposed() {
+			detailEdit.SetTextSelection(0, 0)
+		}
+		if msgScroll != nil && !msgScroll.IsDisposed() {
+			msgScroll.SetTextSelection(0, 0)
+		}
+	})
+
+	return &errorDialogView{
+		dlg:        dlg,
+		badge:      badge,
+		titleBlock: titleBlock,
+		msgBlock:   msgBlock,
+		msgScroll:  msgScroll,
+		detailEdit: detailEdit,
+		copyBtn:    copyButton,
+		okBtn:      okButton,
+	}, nil
+}
+
+func (a *desktop) showAlertDialog(owner walk.Form, level alertLevel, title, message, detail string) {
+	view, err := a.buildErrorDialog(owner, level, title, message, detail)
+	if err != nil {
+		fallbackBody := message
+		if strings.TrimSpace(detail) != "" {
+			if fallbackBody != "" {
+				fallbackBody += "\r\n\r\n" + detail
+			} else {
+				fallbackBody = detail
+			}
+		}
+		style := walk.MsgBoxOK | walk.MsgBoxIconError
+		if level == alertWarning {
+			style = walk.MsgBoxOK | walk.MsgBoxIconWarning
+		} else if level == alertInfo {
+			style = walk.MsgBoxOK | walk.MsgBoxIconInformation
+		}
+		walk.MsgBox(owner, title, fallbackBody, style)
 		return
 	}
-	defer dlg.Dispose()
-	runThemedDialog(dlg)
+	defer view.dlg.Dispose()
+	runThemedDialog(view.dlg)
+}
+
+func (a *desktop) showTextDialog(title, message, detail string) {
+	a.showAlertDialog(a.window, inferAlertLevel(title, message, detail), title, message, detail)
 }
 func formatTraffic(n uint64) string {
 	if n < 1024 {
