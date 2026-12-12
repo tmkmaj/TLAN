@@ -116,6 +116,13 @@ func (s *Store) AcquireProcessLock() error {
 	return nil
 }
 
+// NewLockedStore acquires the single-writer process lock BEFORE reading,
+// recovering, or reconciling persisted FRP lease state.
+func NewLockedStore(options Options) (*Store, error) {
+	options.AcquireProcessLock = true
+	return NewStore(options)
+}
+
 // NewStore opens a managed authorization store. A malformed or unsupported
 // state file is an error rather than an invitation to silently reset policy.
 func NewStore(options Options) (*Store, error) {
@@ -171,6 +178,13 @@ func NewStore(options Options) (*Store, error) {
 		return nil, fmt.Errorf("create FRP lease state directory: %w", err)
 	}
 	_ = os.Chmod(filepath.Dir(absolute), 0o700)
+	var lock *filelock.Lock
+	if options.AcquireProcessLock {
+		lock, err = filelock.Acquire(absolute + ".lock")
+		if err != nil {
+			return nil, fmt.Errorf("FRP store single-writer lock %s: %w", absolute+".lock", err)
+		}
+	}
 	store := &Store{
 		path:          absolute,
 		serverID:      serverID,
@@ -183,9 +197,13 @@ func NewStore(options Options) (*Store, error) {
 		leases:        make(map[string]leaseRecord),
 		services:      make(map[string]serviceRecord),
 		now:           time.Now,
+		lock:          lock,
 		renewInterval: defaultRenewPersistInterval,
 	}
 	if err := store.load(); err != nil {
+		if lock != nil {
+			_ = lock.Release()
+		}
 		return nil, err
 	}
 	return store, nil
