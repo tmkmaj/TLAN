@@ -18,6 +18,7 @@ import (
 
 	"github.com/private-radminlan/lanmesh/core"
 	"github.com/private-radminlan/lanmesh/internal/clientidentity"
+	"github.com/private-radminlan/lanmesh/internal/coreupdate"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -56,11 +57,16 @@ func readPEFileVersion(exePath string) string {
 	if ok == 0 {
 		return ""
 	}
+	if prodVer := queryPEProductVersion(buf); prodVer != "" {
+		runtime.KeepAlive(buf)
+		return prodVer
+	}
 	subPtr := windows.StringToUTF16Ptr(`\`)
 	var infoPtr unsafe.Pointer
 	var infoLen uint32
 	qOk, _, _ := procVerQueryValue.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(subPtr)), uintptr(unsafe.Pointer(&infoPtr)), uintptr(unsafe.Pointer(&infoLen)))
 	if qOk == 0 || infoPtr == nil || infoLen < 16 {
+		runtime.KeepAlive(buf)
 		return ""
 	}
 	fields := *(*[4]uint32)(infoPtr)
@@ -69,6 +75,36 @@ func readPEFileVersion(exePath string) string {
 		return ""
 	}
 	return formatFixedFileVersion(fields[2], fields[3])
+}
+
+func queryPEProductVersion(buf []byte) string {
+	candidates := make([]string, 0, 4)
+	transPtr := windows.StringToUTF16Ptr(`\VarFileInfo\Translation`)
+	var rawPtr unsafe.Pointer
+	var rawLen uint32
+	if qOk, _, _ := procVerQueryValue.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(transPtr)), uintptr(unsafe.Pointer(&rawPtr)), uintptr(unsafe.Pointer(&rawLen))); qOk != 0 && rawPtr != nil && rawLen >= 4 {
+		pairs := unsafe.Slice((*uint16)(rawPtr), int(rawLen/2))
+		for i := 0; i+1 < len(pairs); i += 2 {
+			candidates = append(candidates, fmt.Sprintf(`\StringFileInfo\%04x%04x\ProductVersion`, pairs[i], pairs[i+1]))
+		}
+	}
+	candidates = append(candidates,
+		`\StringFileInfo\040904b0\ProductVersion`,
+		`\StringFileInfo\080404b0\ProductVersion`,
+		`\StringFileInfo\041904b0\ProductVersion`,
+	)
+	for _, key := range candidates {
+		keyPtr := windows.StringToUTF16Ptr(key)
+		var valPtr unsafe.Pointer
+		var valLen uint32
+		if qOk, _, _ := procVerQueryValue.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(keyPtr)), uintptr(unsafe.Pointer(&valPtr)), uintptr(unsafe.Pointer(&valLen))); qOk != 0 && valPtr != nil && valLen > 0 {
+			ver := strings.TrimSpace(windows.UTF16PtrToString((*uint16)(valPtr)))
+			if _, ok := parseSemverTriplet(ver); ok {
+				return ver
+			}
+		}
+	}
+	return ""
 }
 
 func parseStartupExePath(cmd string) string {
@@ -113,6 +149,17 @@ func parseSemverTriplet(raw string) ([3]int, bool) {
 }
 
 func compareReleaseVersions(a, b string) int {
+	na := strings.TrimSpace(a)
+	if strings.HasPrefix(na, "V") {
+		na = "v" + na[1:]
+	}
+	nb := strings.TrimSpace(b)
+	if strings.HasPrefix(nb, "V") {
+		nb = "v" + nb[1:]
+	}
+	if cmp, err := coreupdate.CompareVersions(na, nb); err == nil {
+		return cmp
+	}
 	va, okA := parseSemverTriplet(a)
 	vb, okB := parseSemverTriplet(b)
 	if !okA || !okB {
