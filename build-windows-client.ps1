@@ -1,7 +1,7 @@
 param(
     [string]$ServerURL = '',
     [string]$STUNAddress = '',
-    [string]$Version = '1.4.1'
+    [string]$Version = '1.5.0-beta-2'
 )
 
 $ErrorActionPreference = 'Stop'

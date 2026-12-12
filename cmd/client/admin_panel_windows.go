@@ -32,9 +32,11 @@ type adminPanel struct {
 	kick       *walk.PushButton
 	ban              *walk.PushButton
 	unban            *walk.PushButton
-	portRange        *walk.PushButton
-	serverDisplayBtn *walk.PushButton
-	networkNameBtn   *walk.PushButton
+	portRange         *walk.PushButton
+	serverDisplayBtn  *walk.PushButton
+	networkNameBtn    *walk.PushButton
+	channelPluginsBtn *walk.PushButton
+	clientReleaseBtn  *walk.PushButton
 
 	serverCardCap     *walk.Label
 	networkCardCap    *walk.Label
@@ -127,10 +129,12 @@ func (p *adminPanel) view() Composite {
 		}}, fill: uiTableAlt, radius: 10, border: borderColor(uiBorder), hud: false}
 	}
 
-	configCard := roundView{Composite: Composite{MinSize: Size{Height: 108}, MaxSize: Size{Height: 108}, Background: SolidColorBrush{Color: uiWhite}, Layout: VBox{Margins: Margins{Left: 18, Top: 12, Right: 18, Bottom: 12}, Spacing: 10}, Children: []Widget{
-		Composite{Background: SolidColorBrush{Color: uiWhite}, Layout: HBox{MarginsZero: true}, Children: []Widget{
+	configCard := roundView{Composite: Composite{MinSize: Size{Height: 108}, MaxSize: Size{Height: 108}, Background: SolidColorBrush{Color: uiWhite}, Layout: VBox{Margins: Margins{Left: 18, Top: 10, Right: 18, Bottom: 10}, Spacing: 6}, Children: []Widget{
+		Composite{Background: SolidColorBrush{Color: uiWhite}, Layout: HBox{MarginsZero: true, Spacing: 8}, Children: []Widget{
 			Label{AssignTo: &p.configBarTitle, Text: tr("服务端与网络配置", "Service & Network Settings"), TextColor: uiInk, Font: uiFont(11, true), NoPrefix: true},
 			HSpacer{},
+			headerCompactButton(&p.channelPluginsBtn, tr("频道插件", "Channel Plugins"), btnSecondary, 112, p.editChannelPlugins),
+			headerCompactButton(&p.clientReleaseBtn, tr("客户端更新", "Client Release"), btnSecondary, 112, p.editClientRelease),
 		}},
 		Composite{Background: SolidColorBrush{Color: uiWhite}, Layout: HBox{MarginsZero: true, Spacing: 10}, Children: []Widget{
 			configTile(&p.networkConfigCap, &p.networkConfigVal, &p.networkNameBtn, tr("网络名称", "Network Name"), "—", tr("修改名称", "Rename"), false, 84, p.editNetworkName),
@@ -216,6 +220,8 @@ func (p *adminPanel) retranslate() {
 		{p.networkNameBtn, "修改名称", "Rename"},
 		{p.portRange, "修改范围", "Edit Range"},
 		{p.serverDisplayBtn, "显示设置", "Configure"},
+		{p.channelPluginsBtn, "频道插件", "Channel Plugins"},
+		{p.clientReleaseBtn, "客户端更新", "Client Release"},
 		{p.refresh, "刷新", "Refresh"},
 	} {
 		if pair.btn != nil {
@@ -295,6 +301,7 @@ func (p *adminPanel) setBusy(busy bool) {
 		p.serverDisplayBtn.SetEnabled(!busy)
 		_ = p.serverDisplayBtn.Invalidate()
 	}
+	p.syncChannelPluginButtons()
 	p.refreshButtons()
 }
 
@@ -456,6 +463,7 @@ func (p *adminPanel) apply(overview clientapi.AdminOverview, members clientapi.A
 		p.desktop.applyFRPPortRange(clientapi.PortRange{Start: portStart, End: portEnd})
 		p.desktop.serverDisplay = overview.ServerDisplay
 		p.desktop.updateConnectedServerDisplays()
+		p.desktop.applyChannelPluginPolicy(overview.ChannelPlugins)
 	}
 	updated := tr("更新于 ", "Updated ") + time.Now().Format("15:04:05")
 	if strings.TrimSpace(overview.Network.CIDR) != "" {
