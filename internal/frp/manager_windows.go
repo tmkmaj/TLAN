@@ -1665,7 +1665,7 @@ type egressGuard struct {
 func (m *Manager) startEgressGuard(ctx context.Context, cfg Config, protected []netip.Prefix) (*egressGuard, error) {
 	switch cfg.Profile.Server.Transport {
 	case "kcp", "quic":
-		proxy, err := startUDPEgressProxy(ctx, m.observer, cfg, protected, m.meshInterface)
+		proxy, err := newUDPEgressProxyPendingPID(ctx, m.observer, cfg, protected, m.meshInterface)
 		if err != nil {
 			return nil, err
 		}
@@ -1915,12 +1915,16 @@ func (m *Manager) startInstanceOnce(ctx context.Context, cfg Config, token strin
 	if err = verifyFRPC(ctx, m.core.Path, configPath, dir, leaseEnv); err != nil {
 		return nil, withCleanupErrors(err, os.RemoveAll(dir))
 	}
-	process, err := launchRestricted(m.core.Path, configPath, dir, leaseEnv)
+	process, err := launchRestrictedWithPIDHook(m.core.Path, configPath, dir, leaseEnv, func(pid uint32) {
+		if guard.udp != nil && pid != 0 {
+			guard.udp.StartWithAllowedPID(pid)
+		}
+	})
 	if err != nil {
 		return nil, withCleanupErrors(err, os.RemoveAll(dir))
 	}
 	if guard.udp != nil && process != nil && process.PID != 0 {
-		guard.udp.SetAllowedPID(process.PID)
+		guard.udp.StartWithAllowedPID(process.PID)
 	}
 	inst := &managedInstance{
 		dir: dir, generation: generation, configPath: configPath, tokenPath: tokenPath, adminPort: adminPort,
