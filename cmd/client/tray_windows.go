@@ -315,5 +315,6 @@ func (a *desktop) shutdown() {
 			a.sessionCancel()
 		}
 		a.beginFRPClose()
+		go a.closePlugins()
 	})
 }

@@ -5,10 +5,40 @@ package main
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
 )
+
+type singleInstanceGuard struct {
+	once          sync.Once
+	mutexHandle   windows.Handle
+	activateEvent windows.Handle
+}
+
+func newSingleInstanceGuard(mutexHandle, activateEvent windows.Handle) *singleInstanceGuard {
+	return &singleInstanceGuard{
+		mutexHandle:   mutexHandle,
+		activateEvent: activateEvent,
+	}
+}
+
+func (g *singleInstanceGuard) Release() {
+	if g == nil {
+		return
+	}
+	g.once.Do(func() {
+		if g.mutexHandle != 0 {
+			_ = windows.CloseHandle(g.mutexHandle)
+			g.mutexHandle = 0
+		}
+		if g.activateEvent != 0 {
+			_ = windows.CloseHandle(g.activateEvent)
+			g.activateEvent = 0
+		}
+	})
+}
 
 const (
 	singleInstanceMutexName = `Local\TLAN-Desktop`
