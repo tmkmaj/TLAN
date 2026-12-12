@@ -264,3 +264,360 @@ func TestEnrollIdempotencyKeyRecoversDroppedResponseWithout409(t *testing.T) {
 		t.Fatalf("wrong join code err = %v, want invalid network password", err)
 	}
 }
+
+func TestEnrollIdempotencyCacheRejectsRevokedKickedBannedDeletedAndKeyChange(t *testing.T) {
+	newEnv := func(t *testing.T) (*storage.Store, *Server, *httptest.Server, storage.NetworkSummary, clientidentity.Identity) {
+		t.Helper()
+		store, err := storage.Open(filepath.Join(t.TempDir(), "state.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		netSummary, err := store.EnsurePrivateNetwork("test", "passcode-test", "10.245.0.0/24")
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := clientidentity.LoadOrCreate(filepath.Join(t.TempDir(), "id.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		id.DisplayName = "Alice"
+		svc := &Server{Store: store, AdminToken: "admin-secret-token"}
+		ts := httptest.NewServer(svc.Handler())
+		t.Cleanup(ts.Close)
+		return store, svc, ts, netSummary, id
+	}
+
+	rawEnroll := func(t *testing.T, tsURL, code string, dev core.RegisterDeviceRequest, key, headerKey string) *http.Response {
+		t.Helper()
+		payload := map[string]any{"code": code, "device": dev}
+		if key != "" {
+			payload["idempotency_key"] = key
+		}
+		body, _ := json.Marshal(payload)
+		req, err := http.NewRequest(http.MethodPost, tsURL+"/api/v1/enroll", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if headerKey != "" {
+			req.Header.Set("X-Idempotency-Key", headerKey)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	t.Run("kick_invalidates_cache_and_rejects_raw_replay", func(t *testing.T) {
+		_, _, ts, _, id := newEnv(t)
+		key := "enr_kick_key_1"
+		first, err := clientapi.New(ts.URL, "").EnrollWithIdempotencyKey("passcode-test", id.RegisterRequest(), id.PrivateKey, key)
+		if err != nil {
+			t.Fatalf("initial enroll: %v", err)
+		}
+		kickReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/admin/members/"+id.DeviceID.String()+"/kick", nil)
+		kickReq.Header.Set("X-Admin-Token", "admin-secret-token")
+		kickResp, err := http.DefaultClient.Do(kickReq)
+		if err != nil || kickResp.StatusCode != http.StatusOK {
+			t.Fatalf("kick status=%v err=%v", kickResp, err)
+		}
+		kickResp.Body.Close()
+
+		// Replaying same idempotency key without PoP/token must NOT return 201 + revoked token.
+		replay := rawEnroll(t, ts.URL, "passcode-test", id.RegisterRequest(), key, "")
+		defer replay.Body.Close()
+		if replay.StatusCode != http.StatusConflict {
+			t.Fatalf("replay after kick status = %d, want 409", replay.StatusCode)
+		}
+		if _, err := clientapi.New(ts.URL, first.Token).Session(); err == nil {
+			t.Fatal("revoked token still accepted by /api/v1/session")
+		}
+	})
+
+	t.Run("direct_store_revoke_rejected_on_lookup", func(t *testing.T) {
+		store, _, ts, netSummary, id := newEnv(t)
+		key := "enr_direct_revoke"
+		if _, err := clientapi.New(ts.URL, "").EnrollWithIdempotencyKey("passcode-test", id.RegisterRequest(), id.PrivateKey, key); err != nil {
+			t.Fatal(err)
+		}
+		// Revoke directly on Store without going through admin HTTP endpoint.
+		if err := store.RevokeMemberCredentials(netSummary.ID, id.DeviceID.String()); err != nil {
+			t.Fatal(err)
+		}
+		replay := rawEnroll(t, ts.URL, "passcode-test", id.RegisterRequest(), key, "")
+		defer replay.Body.Close()
+		if replay.StatusCode != http.StatusConflict {
+			t.Fatalf("replay after direct store revoke status = %d, want 409", replay.StatusCode)
+		}
+	})
+
+	t.Run("ban_rejects_replay_with_400_blocked", func(t *testing.T) {
+		_, _, ts, _, id := newEnv(t)
+		key := "enr_ban_key_1"
+		// Test X-Idempotency-Key header path too.
+		firstResp := rawEnroll(t, ts.URL, "passcode-test", id.RegisterRequest(), "", key)
+		firstResp.Body.Close()
+		if firstResp.StatusCode != http.StatusCreated {
+			t.Fatalf("initial header-idempotency enroll status = %d, want 201", firstResp.StatusCode)
+		}
+		banReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/admin/members/"+id.DeviceID.String()+"/ban", nil)
+		banReq.Header.Set("X-Admin-Token", "admin-secret-token")
+		banResp, err := http.DefaultClient.Do(banReq)
+		if err != nil || banResp.StatusCode != http.StatusOK {
+			t.Fatalf("ban failed: resp=%v err=%v", banResp, err)
+		}
+		banResp.Body.Close()
+
+		replay := rawEnroll(t, ts.URL, "passcode-test", id.RegisterRequest(), "", key)
+		defer replay.Body.Close()
+		if replay.StatusCode != http.StatusBadRequest {
+			t.Fatalf("replay after ban status = %d, want 400", replay.StatusCode)
+		}
+		// Even a legitimate client with private key must stay blocked after ban.
+		if _, err := clientapi.New(ts.URL, "").EnrollWithIdempotencyKey("passcode-test", id.RegisterRequest(), id.PrivateKey, key); err == nil || !strings.Contains(err.Error(), "blocked") {
+			t.Fatalf("banned client re-enroll err = %v, want blocked error", err)
+		}
+	})
+
+	t.Run("delete_invalidates_cache", func(t *testing.T) {
+		_, _, ts, netSummary, id := newEnv(t)
+		key := "enr_delete_key_1"
+		if _, err := clientapi.New(ts.URL, "").EnrollWithIdempotencyKey("passcode-test", id.RegisterRequest(), id.PrivateKey, key); err != nil {
+			t.Fatal(err)
+		}
+		delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/networks/"+netSummary.ID+"/devices?id="+id.DeviceID.String(), nil)
+		delReq.Header.Set("X-Admin-Token", "admin-secret-token")
+		delResp, err := http.DefaultClient.Do(delReq)
+		if err != nil || delResp.StatusCode != http.StatusNoContent {
+			t.Fatalf("delete failed: resp=%v err=%v", delResp, err)
+		}
+		delResp.Body.Close()
+
+		replay := rawEnroll(t, ts.URL, "passcode-test", id.RegisterRequest(), key, "")
+		defer replay.Body.Close()
+		if replay.StatusCode != http.StatusConflict {
+			t.Fatalf("replay after delete status = %d, want 409", replay.StatusCode)
+		}
+	})
+
+	t.Run("mismatched_public_key_does_not_replay_cached_envelope", func(t *testing.T) {
+		_, _, ts, _, id := newEnv(t)
+		otherID, err := clientidentity.LoadOrCreate(filepath.Join(t.TempDir(), "other.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := "enr_pubkey_mismatch"
+		if _, err := clientapi.New(ts.URL, "").EnrollWithIdempotencyKey("passcode-test", id.RegisterRequest(), id.PrivateKey, key); err != nil {
+			t.Fatal(err)
+		}
+		rotatedReq := id.RegisterRequest()
+		rotatedReq.WireGuardPublicKey = otherID.PublicKey
+		replay := rawEnroll(t, ts.URL, "passcode-test", rotatedReq, key, "")
+		defer replay.Body.Close()
+		if replay.StatusCode != http.StatusConflict {
+			t.Fatalf("replay with different public key status = %d, want 409", replay.StatusCode)
+		}
+	})
+}
+
+func TestKickedMemberCannotBeHijackedAndRecoversViaX25519PoP(t *testing.T) {
+	store, err := storage.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	netSummary, err := store.EnsurePrivateNetwork("test", "shared-join-code", "10.245.0.0/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &Server{Store: store, AdminToken: "admin-secret-token"}
+	ts := httptest.NewServer(service.Handler())
+	defer ts.Close()
+
+	alice, err := clientidentity.LoadOrCreate(filepath.Join(t.TempDir(), "alice.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice.DisplayName = "Alice"
+	bob, err := clientidentity.LoadOrCreate(filepath.Join(t.TempDir(), "bob.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob.DisplayName = "Bob"
+
+	aliceInitial, err := clientapi.New(ts.URL, "").Enroll("shared-join-code", alice.RegisterRequest(), alice.PrivateKey)
+	if err != nil {
+		t.Fatalf("alice initial enroll: %v", err)
+	}
+	bobInitial, err := clientapi.New(ts.URL, "").Enroll("shared-join-code", bob.RegisterRequest(), bob.PrivateKey)
+	if err != nil {
+		t.Fatalf("bob initial enroll: %v", err)
+	}
+
+	// Bob sees Alice's device_id and public_key via member device listing.
+	devices, err := clientapi.New(ts.URL, bobInitial.Token).ListDevices(core.NetworkID(netSummary.ID))
+	if err != nil || len(devices) != 2 {
+		t.Fatalf("list devices = %+v, err=%v", devices, err)
+	}
+
+	// Admin kicks Alice.
+	kickReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/admin/members/"+alice.DeviceID.String()+"/kick", nil)
+	kickReq.Header.Set("X-Admin-Token", "admin-secret-token")
+	kickResp, err := http.DefaultClient.Do(kickReq)
+	if err != nil || kickResp.StatusCode != http.StatusOK {
+		t.Fatalf("kick alice failed: resp=%v err=%v", kickResp, err)
+	}
+	kickResp.Body.Close()
+
+	// 1) Attacker Bob tries raw enroll using join code + Alice's device_id + Alice's public_key + fake display name.
+	hijackReq := core.RegisterDeviceRequest{
+		DeviceID:           alice.DeviceID,
+		WireGuardPublicKey: alice.PublicKey,
+		DisplayName:        "HijackedByBob",
+	}
+	hijackBody, _ := json.Marshal(map[string]any{"code": "shared-join-code", "device": hijackReq})
+	resp, err := http.Post(ts.URL+"/api/v1/enroll", "application/json", bytes.NewReader(hijackBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("unauthenticated hijack of kicked device status = %d, want 409", resp.StatusCode)
+	}
+	if store.HasActivePrivateMemberCredential(alice.DeviceID) {
+		t.Fatal("attacker created an active credential in Alice's slot")
+	}
+	// Verify Alice's display name was NOT overwritten.
+	afterHijack, _ := store.ListDevices(netSummary.ID)
+	for _, d := range afterHijack {
+		if d.ID == alice.DeviceID.String() && d.Name != "Alice" {
+			t.Fatalf("Alice's display name was overwritten to %q", d.Name)
+		}
+	}
+
+	// 2) Attacker Bob requests a challenge for Alice and tries submitting a forged proof (or Bob's key).
+	chalBody, _ := json.Marshal(map[string]any{"code": "shared-join-code", "device": hijackReq})
+	chalResp, err := http.Post(ts.URL+"/api/v1/enroll/challenge", "application/json", bytes.NewReader(chalBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chal core.EnrollmentChallenge
+	if err := json.NewDecoder(chalResp.Body).Decode(&chal); err != nil {
+		t.Fatal(err)
+	}
+	chalResp.Body.Close()
+	forgedBody, _ := json.Marshal(map[string]any{
+		"code":   "shared-join-code",
+		"device": hijackReq,
+		"proof":  core.EnrollmentProof{ChallengeID: chal.ChallengeID, Response: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
+	})
+	forgedResp, err := http.Post(ts.URL+"/api/v1/enroll", "application/json", bytes.NewReader(forgedBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedResp.Body.Close()
+	if forgedResp.StatusCode != http.StatusConflict {
+		t.Fatalf("forged PoP status = %d, want 409", forgedResp.StatusCode)
+	}
+
+	// 3) Tampering DisplayName after Alice computes a valid proof must also be rejected,
+	//    and the challenge is consumed single-use.
+	chalResp2, err := http.Post(ts.URL+"/api/v1/enroll/challenge", "application/json", bytes.NewReader(chalBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chal2 core.EnrollmentChallenge
+	if err := json.NewDecoder(chalResp2.Body).Decode(&chal2); err != nil {
+		t.Fatal(err)
+	}
+	chalResp2.Body.Close()
+	validProofForAlice, err := core.ComputeEnrollmentProof(alice.PrivateKey, alice.RegisterRequest(), chal2)
+	if err != nil {
+		t.Fatalf("ComputeEnrollmentProof: %v", err)
+	}
+	tamperedBody, _ := json.Marshal(map[string]any{
+		"code":   "shared-join-code",
+		"device": hijackReq, // DisplayName differs from "Alice"
+		"proof":  validProofForAlice,
+	})
+	tamperedResp, err := http.Post(ts.URL+"/api/v1/enroll", "application/json", bytes.NewReader(tamperedBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tamperedResp.Body.Close()
+	if tamperedResp.StatusCode != http.StatusConflict {
+		t.Fatalf("display-name tampered proof status = %d, want 409", tamperedResp.StatusCode)
+	}
+	// Replaying the consumed challenge even with Alice's exact request must fail.
+	replayConsumedBody, _ := json.Marshal(map[string]any{
+		"code":   "shared-join-code",
+		"device": alice.RegisterRequest(),
+		"proof":  validProofForAlice,
+	})
+	replayConsumedResp, err := http.Post(ts.URL+"/api/v1/enroll", "application/json", bytes.NewReader(replayConsumedBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayConsumedResp.Body.Close()
+	if replayConsumedResp.StatusCode != http.StatusConflict {
+		t.Fatalf("replayed single-use proof status = %d, want 409", replayConsumedResp.StatusCode)
+	}
+
+	// 4) Legitimate Alice (with her X25519 private key, no active token) recovers seamlessly via clientapi.Enroll!
+	// Use a fresh Server instance sharing the same Store so the test isn't tripped by the 12/min loopback rate limit.
+	service2 := &Server{Store: store, AdminToken: "admin-secret-token"}
+	ts2 := httptest.NewServer(service2.Handler())
+	defer ts2.Close()
+
+	aliceRecovered, err := clientapi.New(ts2.URL, "").Enroll("shared-join-code", alice.RegisterRequest(), alice.PrivateKey)
+	if err != nil {
+		t.Fatalf("legitimate kicked Alice PoP recovery failed: %v", err)
+	}
+	if aliceRecovered.Member.VirtualIP != aliceInitial.Member.VirtualIP || aliceRecovered.Member.Name != "Alice" {
+		t.Fatalf("recovered Alice = %+v, want IP=%s Name=Alice", aliceRecovered.Member, aliceInitial.Member.VirtualIP)
+	}
+	if aliceRecovered.Token == aliceInitial.Token {
+		t.Fatal("recovered Alice received old revoked token")
+	}
+	if _, err := clientapi.New(ts2.URL, aliceRecovered.Token).Session(); err != nil {
+		t.Fatalf("recovered Alice session failed: %v", err)
+	}
+
+	// 5) Admin token can still re-enroll without member token or PoP.
+	adminEnrollBody, _ := json.Marshal(map[string]any{"code": "admin-secret-token", "device": alice.RegisterRequest()})
+	adminResp, err := http.Post(ts2.URL+"/api/v1/enroll", "application/json", bytes.NewReader(adminEnrollBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminResp.Body.Close()
+	if adminResp.StatusCode != http.StatusCreated {
+		t.Fatalf("admin re-enroll status = %d, want 201", adminResp.StatusCode)
+	}
+}
+
+func TestClientEnrollBackwardCompatibleWithServerWithoutChallengeEndpoint(t *testing.T) {
+	id, err := clientidentity.LoadOrCreate(filepath.Join(t.TempDir(), "legacy.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/enroll" {
+			writeError(w, http.StatusConflict, "device is already enrolled")
+			return
+		}
+		writeError(w, http.StatusNotFound, "not found")
+	}))
+	defer legacyServer.Close()
+
+	_, err = clientapi.New(legacyServer.URL, "").Enroll("join-code", id.RegisterRequest(), id.PrivateKey)
+	var httpErr *clientapi.HTTPError
+	if err == nil || !strings.Contains(err.Error(), "already enrolled") {
+		t.Fatalf("legacy 409 fallback err = %v", err)
+	}
+	if ok := func() bool {
+		_, ok := err.(*clientapi.HTTPError)
+		return ok
+	}(); !ok {
+		t.Fatalf("expected *clientapi.HTTPError, got %T (%v)", err, httpErr)
+	}
+}
