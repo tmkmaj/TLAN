@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/private-radminlan/lanmesh/core"
@@ -40,6 +41,8 @@ type adminOverview struct {
 	FRPPortStart   int                         `json:"frp_port_start"`
 	FRPPortEnd     int                         `json:"frp_port_end"`
 	ServerDisplay  storage.ServerDisplayConfig `json:"server_display"`
+	ChannelPlugins core.ChannelPluginConfig    `json:"channel_plugins"`
+	ClientRelease  *core.ClientRelease         `json:"client_release,omitempty"`
 }
 
 type adminMember struct {
@@ -55,17 +58,19 @@ type adminMember struct {
 	FRPLeases  int       `json:"frp_leases"`
 	// ClientVersion is the release version the device last reported so an
 	// operator can see who a minimum-version gate would cut off.
-	ClientVersion string `json:"client_version,omitempty"`
+	ClientVersion    string   `json:"client_version,omitempty"`
+	InstalledPlugins []string `json:"installed_plugins,omitempty"`
 }
 
 type adminConsole struct {
-	server        *Server
-	auth          *adminAuth
-	listenAddress string
-	apiToken      string
-	publicHost    string
-	publicOrigin  string
-	publicSecure  bool
+	server                  *Server
+	auth                    *adminAuth
+	listenAddress           string
+	apiToken                string
+	publicHost              string
+	publicOrigin            string
+	publicSecure            bool
+	warnedMissingPublicOnce sync.Once
 }
 
 type adminAPIError struct {
@@ -101,9 +106,49 @@ func (s *Server) AdminHandlerWithOptions(adminToken string, secure bool, listenA
 			console.publicHost = normalizeAdminHostPort(parsed.Host, strings.ToLower(parsed.Scheme))
 			console.publicOrigin = strings.ToLower(parsed.Scheme) + "://" + console.publicHost
 			console.publicSecure = strings.EqualFold(parsed.Scheme, "https")
+		} else {
+			slog.Warn("server.admin_public_url is invalid and was ignored", "admin_public_url", raw)
 		}
 	}
 	return http.HandlerFunc(console.serveHTTP)
+}
+
+// WarnAdminPublicURLConfig logs a startup warning when server.admin_public_url
+// is empty on a non-loopback admin listener or a loopback reverse-proxy layout
+// (such as Caddy :8444 -> 127.0.0.1:8081), where unmatched Host headers return 404.
+func WarnAdminPublicURLConfig(adminListen, adminPublicURL string, adminTLS bool, controlListen string, controlTLS bool) {
+	adminListen = strings.TrimSpace(adminListen)
+	if adminListen == "" {
+		return
+	}
+	rawPublic := strings.TrimSpace(adminPublicURL)
+	if rawPublic != "" {
+		if parsed, err := url.Parse(rawPublic); err != nil || parsed.Host == "" ||
+			(!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) {
+			slog.Warn("server.admin_public_url is invalid and will be ignored", "admin_public_url", rawPublic)
+		}
+		return
+	}
+	if !isLoopbackAdminListen(adminListen) {
+		slog.Warn("server.admin_public_url is empty on non-loopback admin listener; reverse-proxied /admin and /metrics requests with a different Host or port will return 404",
+			"admin_listen", adminListen,
+			"advice", "set server.admin_public_url (e.g. https://<public-host>:8444) when serving behind Caddy or another reverse proxy")
+		return
+	}
+	if !adminTLS && !controlTLS && isLoopbackAdminListen(controlListen) {
+		slog.Warn("server.admin_public_url is empty on proxied loopback setup; direct loopback access works, but Caddy/reverse-proxy /admin and /metrics requests (e.g. :8444) will return 404 until server.admin_public_url is set",
+			"admin_listen", adminListen,
+			"control_listen", strings.TrimSpace(controlListen),
+			"advice", "set server.admin_public_url to https://<public-host>:8444 in tlan-config.yml")
+	}
+}
+
+func isLoopbackAdminListen(address string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(address))
+	if err != nil {
+		return false
+	}
+	return isLoopbackAdminHost(host)
 }
 
 func (c *adminConsole) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -115,6 +160,15 @@ func (c *adminConsole) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Request-ID", requestID)
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	if !c.allowedHost(r) {
+		if c.publicHost == "" {
+			c.warnedMissingPublicOnce.Do(func() {
+				slog.Warn("admin request rejected by Host check because server.admin_public_url is not configured",
+					"host", r.Host,
+					"admin_listen", c.listenAddress,
+					"path", r.URL.Path,
+					"advice", "set server.admin_public_url (e.g. https://<public-host>:8444) if accessing through Caddy or another reverse proxy")
+			})
+		}
 		writeAdminFailure(w, http.StatusNotFound, requestID, "NOT_FOUND", "接口不存在")
 		return
 	}
@@ -297,9 +351,30 @@ func (c *adminConsole) serveAPI(w http.ResponseWriter, r *http.Request, requestI
 		c.setServerDisplay(w, r, requestID)
 	case r.URL.Path == "/admin/api/network-name" && r.Method == http.MethodPost:
 		c.setNetworkName(w, r, requestID)
+	case r.URL.Path == "/admin/api/plugins" && r.Method == http.MethodGet:
+		c.listPlugins(w, requestID)
+	case r.URL.Path == "/admin/api/plugins/config" && r.Method == http.MethodGet:
+		c.getPluginConfig(w, requestID)
+	case r.URL.Path == "/admin/api/plugins/config" && r.Method == http.MethodPost:
+		c.setPluginConfig(w, r, requestID)
+	case r.URL.Path == "/admin/api/plugins/register" && r.Method == http.MethodPost:
+		c.registerPlugin(w, r, requestID)
+	case strings.HasPrefix(r.URL.Path, "/admin/api/plugins/") && r.Method == http.MethodDelete:
+		pluginID := strings.TrimPrefix(r.URL.Path, "/admin/api/plugins/")
+		if strings.Contains(pluginID, "/") || pluginID == "" {
+			writeAdminFailure(w, http.StatusNotFound, requestID, "NOT_FOUND", "接口不存在")
+			return
+		}
+		c.deletePlugin(w, r, requestID, pluginID)
+	case r.URL.Path == "/admin/api/client-release" && r.Method == http.MethodGet:
+		c.getClientRelease(w, r, requestID)
+	case r.URL.Path == "/admin/api/client-release" && r.Method == http.MethodPost:
+		c.uploadClientRelease(w, r, requestID)
+	case r.URL.Path == "/admin/api/client-release" && r.Method == http.MethodDelete:
+		c.deleteClientRelease(w, r, requestID)
 	case strings.HasPrefix(r.URL.Path, "/admin/api/members/") && r.Method == http.MethodPost:
 		c.memberAction(w, r, requestID)
-	case r.URL.Path == "/admin/api/overview" || r.URL.Path == "/admin/api/members" || r.URL.Path == "/admin/api/relay-sessions" || r.URL.Path == "/admin/api/session" || r.URL.Path == "/admin/api/frp-port-range" || r.URL.Path == "/admin/api/server-display" || r.URL.Path == "/admin/api/network-name" || strings.HasPrefix(r.URL.Path, "/admin/api/members/"):
+	case r.URL.Path == "/admin/api/overview" || r.URL.Path == "/admin/api/members" || r.URL.Path == "/admin/api/relay-sessions" || r.URL.Path == "/admin/api/session" || r.URL.Path == "/admin/api/frp-port-range" || r.URL.Path == "/admin/api/server-display" || r.URL.Path == "/admin/api/network-name" || r.URL.Path == "/admin/api/plugins" || r.URL.Path == "/admin/api/plugins/config" || r.URL.Path == "/admin/api/plugins/register" || r.URL.Path == "/admin/api/client-release" || strings.HasPrefix(r.URL.Path, "/admin/api/plugins/") || strings.HasPrefix(r.URL.Path, "/admin/api/members/"):
 		writeAdminFailure(w, http.StatusMethodNotAllowed, requestID, "METHOD_NOT_ALLOWED", "请求方法不允许")
 	default:
 		writeAdminFailure(w, http.StatusNotFound, requestID, "NOT_FOUND", "接口不存在")
@@ -425,8 +500,15 @@ func (c *adminConsole) overview(w http.ResponseWriter, requestID string) {
 	}
 	portRange := c.server.effectiveFRPPortRange()
 	serverDisplay := storage.DefaultServerDisplay
+	channelPlugins := core.ChannelPluginConfig{}
 	if c.server.Store != nil {
 		serverDisplay = c.server.Store.ServerDisplay()
+		channelPlugins = c.server.Store.ChannelPluginConfig()
+	}
+	var currentRelease *core.ClientRelease
+	if rel, _, ok := c.server.resolveClientRelease(core.ReleasePlatformWindowsAMD64); ok {
+		copyRel := rel
+		currentRelease = &copyRel
 	}
 	writeAdminData(w, http.StatusOK, requestID, adminOverview{
 		Service: "tlan-control", Version: c.server.currentVersion(), Stage: "encrypted-ipv4-mesh",
@@ -435,7 +517,7 @@ func (c *adminConsole) overview(w http.ResponseWriter, requestID string) {
 		Network: network, MemberCount: len(devices), OnlineCount: online, BlockedCount: blocked,
 		RelayStatus: relayStatus, RelaySessions: relayCount, FRPStatus: frpStatus, FRPLeaseCount: frpLeases,
 		FRPPortStart: portRange.Start, FRPPortEnd: portRange.End,
-		ServerDisplay: serverDisplay,
+		ServerDisplay: serverDisplay, ChannelPlugins: channelPlugins, ClientRelease: currentRelease,
 	})
 }
 
@@ -542,7 +624,7 @@ func (c *adminConsole) members(w http.ResponseWriter, requestID string) {
 			ID: device.ID, Name: device.Name, VirtualIP: device.VirtualIP, Online: device.Online,
 			Blocked: device.Blocked, Forwarding: device.Forwarding, JoinedAt: device.JoinedAt,
 			LastSeen: device.LastSeen, RelayCount: counts[device.ID], FRPLeases: frpLeases,
-			ClientVersion: clientVersion,
+			ClientVersion: clientVersion, InstalledPlugins: device.InstalledPlugins,
 		})
 	}
 	writeAdminData(w, http.StatusOK, requestID, map[string]any{"network": network, "members": members})
@@ -619,6 +701,7 @@ func (c *adminConsole) memberActionForPrefix(w http.ResponseWriter, r *http.Requ
 			writeAdminStorageError(w, r, requestID, action, network.ID, deviceID.String(), err)
 			return
 		}
+		c.server.invalidateEnrollCache(deviceID.String())
 		if err := c.cleanupRuntime(network.ID, deviceID, true); err != nil {
 			logAdminAction(r, requestID, action, network.ID, deviceID.String(), "partial_failure", err)
 			writeAdminFailure(w, http.StatusInternalServerError, requestID, "PARTIAL_FAILURE", "凭据已撤销，但运行时清理未完成，请刷新后重试")
@@ -631,6 +714,7 @@ func (c *adminConsole) memberActionForPrefix(w http.ResponseWriter, r *http.Requ
 			writeAdminStorageError(w, r, requestID, action, network.ID, deviceID.String(), err)
 			return
 		}
+		c.server.invalidateEnrollCache(deviceID.String())
 		if err := c.cleanupRuntime(network.ID, deviceID, true); err != nil {
 			logAdminAction(r, requestID, action, network.ID, deviceID.String(), "partial_failure", err)
 			writeAdminFailure(w, http.StatusInternalServerError, requestID, "PARTIAL_FAILURE", "封禁已保存，但运行时清理未完成，请刷新后重试")
@@ -644,6 +728,7 @@ func (c *adminConsole) memberActionForPrefix(w http.ResponseWriter, r *http.Requ
 			writeAdminStorageError(w, r, requestID, action, network.ID, deviceID.String(), err)
 			return
 		}
+		c.server.invalidateEnrollCache(deviceID.String())
 		logAdminAction(r, requestID, action, network.ID, deviceID.String(), "ok", nil)
 		writeAdminData(w, http.StatusOK, requestID, member)
 	default:
