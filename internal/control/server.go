@@ -39,8 +39,10 @@ type Server struct {
 	MinClientVersion       string
 	ServerVersion          string
 	RequireMajorMinorMatch bool
-	DataDirSummary   string
-	Relay            *network.RelayBroker
+	DataDirSummary         string
+	PluginsDir             string
+	ReleasesDir            string
+	Relay                  *network.RelayBroker
 	FRP              *frpauth.Store
 	FRPBootstrap     func() (FRPBootstrapConfig, error)
 	relayMu          sync.Mutex
@@ -50,22 +52,37 @@ type Server struct {
 	relayPairs       map[string]network.RelayTicket
 	enrollMu         sync.Mutex
 	enrollCache      map[string]cachedEnrollment
+	enrollChallenges map[string]enrollmentChallengeEntry
 }
 
 type cachedEnrollment struct {
 	deviceID  string
+	publicKey string
+	tokenHash string
 	admin     bool
 	codeHash  [32]byte
 	sealed    json.RawMessage
 	expiresAt time.Time
 }
 
+type enrollmentChallengeEntry struct {
+	deviceID  string
+	publicKey string
+	popKey    []byte
+	expiresAt time.Time
+}
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", s.health)
+	mux.HandleFunc("/api/v1/client/release", s.clientRelease)
+	mux.HandleFunc("/api/v1/client/download", s.clientReleaseDownload)
 	mux.HandleFunc("/api/v1/enroll", s.enroll)
+	mux.HandleFunc("/api/v1/enroll/challenge", s.enrollChallenge)
 	mux.HandleFunc("/api/v1/session", s.memberSession)
 	mux.HandleFunc("/api/v1/status", s.status)
+	mux.HandleFunc("/api/v1/plugins", s.pluginsCatalog)
+	mux.HandleFunc("/api/v1/plugins/", s.pluginDownload)
 	mux.HandleFunc("/api/v1/admin/", s.adminAPI)
 	mux.HandleFunc("/api/v1/networks", s.networks)
 	mux.HandleFunc("/api/v1/networks/", s.network)
@@ -110,7 +127,7 @@ func (s *Server) writeVersionHeader(w http.ResponseWriter) {
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.writeVersionHeader(w)
-		if r.URL.Path == "/health" || r.URL.Path == "/api/v1/enroll" {
+		if r.URL.Path == "/health" || r.URL.Path == "/api/v1/enroll" || r.URL.Path == "/api/v1/enroll/challenge" || r.URL.Path == "/api/v1/client/release" || r.URL.Path == "/api/v1/client/download" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -454,6 +471,29 @@ func (s *Server) networkDevice(w http.ResponseWriter, r *http.Request, networkID
 			return
 		}
 		writeJSON(w, 200, member)
+	case "plugins":
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var req struct {
+			InstalledPlugins []string `json:"installed_plugins"`
+		}
+		if !decodeStrictJSONLimit(w, r, &req, 8<<10) {
+			return
+		}
+		member, err := s.Store.SetDeviceInstalledPlugins(networkID, deviceID, req.InstalledPlugins)
+		if err != nil {
+			status := http.StatusBadRequest
+			if errors.Is(err, storage.ErrNotFound) {
+				status = http.StatusNotFound
+			} else if errors.Is(err, storage.ErrBlocked) {
+				status = http.StatusForbidden
+			}
+			writeError(w, status, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, member)
 	case "candidates":
 		switch r.Method {
 		case http.MethodGet:
@@ -573,6 +613,7 @@ func (s *Server) devices(w http.ResponseWriter, r *http.Request, id string) {
 			writeError(w, status, err.Error())
 			return
 		}
+		s.invalidateEnrollCache(deviceID)
 		if s.Relay != nil {
 			dev := core.DeviceID(deviceID)
 			s.Relay.DisconnectDevice(dev)
