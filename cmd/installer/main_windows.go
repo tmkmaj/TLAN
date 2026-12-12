@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -70,17 +71,33 @@ type setupUI struct {
 }
 
 func main() {
-	uninstallFlag := flag.Bool("uninstall", false, "uninstall TLAN")
-	uiCheckFlag := flag.Bool("ui-check", false, "run hidden installer UI self-check")
-	uiPreviewFlag := flag.String("ui-preview", "", "preview installer UI (zh|en|ru|progress|done)")
-	flag.Parse()
+	cli, err := parseInstallerFlags(os.Args[1:])
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+
+	if cli.SilentUpdate {
+		if err := runSilentUpdate(silentUpdateOptions{
+			InstallDir:  cli.InstallDir,
+			WaitPID:     cli.WaitPID,
+			LaunchAfter: cli.LaunchAfter,
+		}); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if err := initGDIPlus(); err != nil {
 		walk.MsgBox(nil, "TLAN Setup", err.Error(), walk.MsgBoxOK|walk.MsgBoxIconError)
 		return
 	}
 
-	if *uiCheckFlag {
+	if cli.UICheck {
 		if err := runInstallerUICheck(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -88,13 +105,13 @@ func main() {
 		return
 	}
 
-	if *uninstallFlag {
+	if cli.Uninstall {
 		runUninstallUI()
 		return
 	}
 
 	ui := newSetupUI()
-	preview := strings.ToLower(strings.TrimSpace(*uiPreviewFlag))
+	preview := strings.ToLower(strings.TrimSpace(cli.UIPreview))
 	switch preview {
 	case "zh":
 		setInstLang(instLangZH)
@@ -390,12 +407,21 @@ func (u *setupUI) onBrowseClicked() {
 	if u.stage != 0 {
 		return
 	}
-	dlg := walk.FileDialog{
-		Title:          tr3("选择 TLAN 安装文件夹", "Select TLAN Install Folder", "Выберите папку установки TLAN"),
-		InitialDirPath: strings.TrimSpace(u.dirEdit.Text()),
+	var owner win.HWND
+	if u.mw != nil && !u.mw.IsDisposed() {
+		owner = u.mw.Handle()
 	}
-	if ok, _ := dlg.ShowBrowseFolder(u.mw); ok && dlg.FilePath != "" {
-		_ = u.dirEdit.SetText(dlg.FilePath)
+	title := tr3("选择 TLAN 安装文件夹", "Select TLAN Install Folder", "Выберите папку установки TLAN")
+	initialDir := resolveBrowseInitialDir(u.dirEdit.Text())
+	picked, ok, err := pickInstallFolder(owner, title, initialDir)
+	if err != nil {
+		walk.MsgBox(u.mw, tr3("无法打开文件夹选择窗口", "Cannot Open Folder Picker", "Не удалось открыть выбор папки"), err.Error(), walk.MsgBoxOK|walk.MsgBoxIconWarning)
+		return
+	}
+	if ok && picked != "" {
+		if normalized := normalizePickedInstallDir(picked); normalized != "" {
+			_ = u.dirEdit.SetText(normalized)
+		}
 	}
 }
 
@@ -414,11 +440,12 @@ func (u *setupUI) onPrimaryClicked() {
 		return
 	}
 
-	selectedDir := strings.TrimSpace(u.dirEdit.Text())
-	if _, err := validateInstallDir(selectedDir); err != nil {
+	cleanedDir, err := validateInstallDir(u.dirEdit.Text())
+	if err != nil {
 		walk.MsgBox(u.mw, tr3("安装目录无效", "Invalid Install Folder", "Неверная папка установки"), err.Error(), walk.MsgBoxOK|walk.MsgBoxIconWarning)
 		return
 	}
+	selectedDir := cleanedDir
 	if found, ok := detectExistingInstall(selectedDir); ok {
 		promptTitle, promptBody := formatExistingInstallPromptLang(found, core.CurrentVersion, currentInstLang())
 		if walk.MsgBox(u.mw, promptTitle, promptBody, walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) != walk.DlgCmdYes {
