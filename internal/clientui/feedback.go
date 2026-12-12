@@ -79,8 +79,14 @@ func explainZH(action string, err error, secrets ...string) Feedback {
 		f.Title, f.Message = "当前版本不支持此穿透配置", "请检查目标类型、服务器模式和规则组合；Mesh 发布需要托管授权，且不能与独立 FRP 规则混在同一配置档。"
 	case strings.Contains(s, "cleanup_incomplete"):
 		f.Title, f.Message = "部分资源清理失败", "穿透已停止，但本机运行目录可能仍有残留。请重新启动客户端后重试。"
+	case strings.Contains(s, "local_plugin_not_installed"):
+		f.Title, f.Message = "本机尚未安装此插件", "请先在 TLAN 插件中心安装并启用该插件后再重试。"
+	case strings.Contains(s, "peer_plugin_not_installed") || strings.Contains(s, "plugin_not_installed") ||
+		strings.Contains(s, "对方没有安装此插件") || strings.Contains(s, "the peer does not have this plugin installed") ||
+		strings.Contains(s, "у собеседника не установлен этот плагин"):
+		f.Title, f.Message = "对方没有安装此插件", "对方没有安装此插件。请让对方在 TLAN 插件中心安装并启用该插件后再重试。"
 	case strings.Contains(s, "version_mismatch") || strings.Contains(s, "client version"):
-		f.Title, f.Message = "版本不兼容，无法登录", "客户端与服务端的大/中版本号不一致，请将客户端或服务端升级至相同大.中版本后重试。"
+		f.Title, f.Message = "版本不兼容，无法登录", "客户端与服务端的大/中版本号不一致。可使用应用内一键自动更新升级至服务器最新版本，或手动升级至相同大.中版本后重试。"
 	case strings.Contains(s, "already enrolled"):
 		f.Title, f.Message = "设备凭据已激活，无法直接覆盖", "若此前入网未完成保存或设备已在线，请勿直接重试。请联系管理员在控制台踢出该设备后再加入，或改用管理员令牌重新入网。"
 	case strings.Contains(s, "invalid network password"):
@@ -178,8 +184,14 @@ func explainEN(action string, err error, secrets ...string) Feedback {
 		f.Title, f.Message = "Unsupported FRP configuration", "Check target kind, server mode, and rule combination."
 	case strings.Contains(s, "cleanup_incomplete"):
 		f.Title, f.Message = "Incomplete cleanup", "Port mapping stopped, but some runtime files remain. Restart the client to retry."
+	case strings.Contains(s, "local_plugin_not_installed"):
+		f.Title, f.Message = "Plugin not installed locally", "Install and enable this plugin in the TLAN Plugins Center before trying again."
+	case strings.Contains(s, "peer_plugin_not_installed") || strings.Contains(s, "plugin_not_installed") ||
+		strings.Contains(s, "对方没有安装此插件") || strings.Contains(s, "the peer does not have this plugin installed") ||
+		strings.Contains(s, "у собеседника не установлен этот плагин"):
+		f.Title, f.Message = "The peer does not have this plugin installed", "The peer does not have this plugin installed. Ask the peer to install and enable it in the TLAN Plugins Center, then try again."
 	case strings.Contains(s, "version_mismatch") || strings.Contains(s, "client version"):
-		f.Title, f.Message = "Incompatible Version", "Client and server Major.Minor versions do not match. Upgrade the client or server to the same Major.Minor release."
+		f.Title, f.Message = "Incompatible Version", "Client and server Major.Minor versions do not match. Use the one-click in-app auto-update option to upgrade to the server's latest release, or upgrade manually to the same Major.Minor release."
 	case strings.Contains(s, "already enrolled"):
 		f.Title, f.Message = "Device already enrolled", "An active credential already exists for this device. Ask an administrator to kick the device first, or re-enroll using an admin token."
 	case strings.Contains(s, "invalid network password"):
@@ -277,8 +289,14 @@ func explainRU(action string, err error, secrets ...string) Feedback {
 		f.Title, f.Message = "Неподдерживаемая конфигурация FRP", "Проверьте тип цели, режим сервера и сочетание правил проброса."
 	case strings.Contains(s, "cleanup_incomplete"):
 		f.Title, f.Message = "Неполная очистка ресурсов", "Проброс портов остановлен, но часть временных файлов осталась. Перезапустите клиент и повторите."
+	case strings.Contains(s, "local_plugin_not_installed"):
+		f.Title, f.Message = "Плагин не установлен на этом устройстве", "Установите и включите этот плагин в центре плагинов TLAN и повторите попытку."
+	case strings.Contains(s, "peer_plugin_not_installed") || strings.Contains(s, "plugin_not_installed") ||
+		strings.Contains(s, "对方没有安装此插件") || strings.Contains(s, "the peer does not have this plugin installed") ||
+		strings.Contains(s, "у собеседника не установлен этот плагин"):
+		f.Title, f.Message = "У собеседника не установлен этот плагин", "У собеседника не установлен этот плагин. Попросите собеседника установить и включить его в центре плагинов TLAN, затем повторите попытку."
 	case strings.Contains(s, "version_mismatch") || strings.Contains(s, "client version"):
-		f.Title, f.Message = "Несовместимая версия", "Версии Major.Minor клиента и сервера не совпадают. Обновите клиент или сервер до одинаковой версии Major.Minor."
+		f.Title, f.Message = "Несовместимая версия", "Версии Major.Minor клиента и сервера не совпадают. Воспользуйтесь автообновлением в один клик внутри приложения для обновления до последней версии сервера или обновите вручную до совпадающей версии Major.Minor."
 	case strings.Contains(s, "already enrolled"):
 		f.Title, f.Message = "Устройство уже зарегистрировано", "Для этого устройства уже существует активная сессия. Попросите администратора исключить устройство или войдите с токеном администратора."
 	case strings.Contains(s, "invalid network password"):

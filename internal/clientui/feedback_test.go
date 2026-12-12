@@ -12,13 +12,57 @@ func TestExplainLangVersionMismatchUsesRequestedLanguage(t *testing.T) {
 	if !strings.Contains(zh.Title, "版本不兼容") || strings.Contains(zh.Title, "Incompatible") {
 		t.Fatalf("unexpected ZH title: %q", zh.Title)
 	}
+	if !strings.Contains(zh.Message, "自动更新") {
+		t.Fatalf("expected ZH version_mismatch message to mention auto-update, got: %q", zh.Message)
+	}
 	en := ExplainLang("en", "Connect", err)
 	if !strings.Contains(en.Title, "Incompatible") || strings.Contains(en.Title, "版本") {
 		t.Fatalf("unexpected EN title: %q", en.Title)
 	}
+	if !strings.Contains(strings.ToLower(en.Message), "auto-update") {
+		t.Fatalf("expected EN version_mismatch message to mention auto-update, got: %q", en.Message)
+	}
 	ru := ExplainLang("ru", "Подключение", err)
 	if !strings.Contains(ru.Title, "Несовместимая версия") || strings.Contains(ru.Title, "Incompatible") {
 		t.Fatalf("unexpected RU title: %q", ru.Title)
+	}
+	if !strings.Contains(strings.ToLower(ru.Message), "автообновлен") {
+		t.Fatalf("expected RU version_mismatch message to mention auto-update, got: %q", ru.Message)
+	}
+}
+
+func TestExplainLangPluginNotInstalled(t *testing.T) {
+	triggers := []error{
+		errors.New("peer_plugin_not_installed: file-transfer"),
+		errors.New("reason_code=plugin_not_installed"),
+		errors.New("对方没有安装此插件"),
+		errors.New("The peer does not have this plugin installed"),
+		errors.New("У собеседника не установлен этот плагин"),
+	}
+	for _, err := range triggers {
+		zh := ExplainLang("zh", "发送文件", err)
+		if zh.Title != "对方没有安装此插件" || !strings.Contains(zh.Message, "对方没有安装此插件") {
+			t.Fatalf("ZH feedback for %q = %+v", err, zh)
+		}
+		en := ExplainLang("en", "Send file", err)
+		if en.Title != "The peer does not have this plugin installed" || !strings.Contains(en.Message, "The peer does not have this plugin installed") {
+			t.Fatalf("EN feedback for %q = %+v", err, en)
+		}
+		ru := ExplainLang("ru", "Отправка файла", err)
+		if ru.Title != "У собеседника не установлен этот плагин" || !strings.Contains(ru.Message, "У собеседника не установлен этот плагин") {
+			t.Fatalf("RU feedback for %q = %+v", err, ru)
+		}
+	}
+
+	localErr := errors.New("local_plugin_not_installed: file-transfer")
+	if zh := ExplainLang("zh", "发送文件", localErr); !strings.Contains(zh.Title, "本机") {
+		t.Fatalf("unexpected ZH local plugin feedback: %+v", zh)
+	}
+	if en := ExplainLang("en", "Send file", localErr); !strings.Contains(strings.ToLower(en.Title), "locally") {
+		t.Fatalf("unexpected EN local plugin feedback: %+v", en)
+	}
+	if ru := ExplainLang("ru", "Отправка файла", localErr); !strings.Contains(strings.ToLower(ru.Title), "на этом устройстве") {
+		t.Fatalf("unexpected RU local plugin feedback: %+v", ru)
 	}
 }
 
