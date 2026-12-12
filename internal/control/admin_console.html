@@ -289,6 +289,8 @@ html[data-theme="dark"] .insecure-banner span { color: #d6c18a; }
       <button class="nav-item is-active" type="button" data-panel="overview"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>概览</span></button>
       <button class="nav-item" type="button" data-panel="members"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3 2.5-5 6-5s6 2 6 5"/><path d="M16 5a3 3 0 0 1 0 6"/><path d="M18 15c2 .7 3 2.3 3 5"/></svg><span>成员</span></button>
       <button class="nav-item" type="button" data-panel="connections"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/></svg><span>连接</span></button>
+      <button class="nav-item" type="button" data-panel="plugins"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v5"/><path d="M8 7h8v4a4 4 0 0 1-8 0V7Z"/><path d="M12 15v7"/><path d="M9 22h6"/></svg><span>插件</span></button>
+      <button class="nav-item" type="button" data-panel="releases"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg><span>客户端更新</span></button>
     </nav>
     <div class="rail-footer">
       <div class="system-state"><span class="status-dot" id="rail-status-dot" aria-hidden="true"></span><span id="rail-status-text">连接中</span></div>
@@ -415,6 +417,121 @@ __INSECURE_BANNER__
         <div id="connections-empty" class="empty-state" hidden><strong>暂无成员</strong>成员入网后会显示连接状态。</div>
       </div>
     </section>
+
+    <section id="panel-plugins" class="panel" aria-labelledby="plugins-title">
+      <div class="section-head">
+        <div>
+          <h2 id="plugins-title">频道插件管理</h2>
+          <p>配置频道推荐插件（用户自愿下载，不强制安装）、菜单可见性及上传自定义插件包。</p>
+        </div>
+        <span class="member-summary" id="plugins-summary">读取中</span>
+      </div>
+      <div class="card-grid" style="margin-bottom:18px;">
+        <article class="card">
+          <h3>频道推荐插件与菜单设置</h3>
+          <div id="plugin-defaults-list" style="display:grid;gap:8px;margin-bottom:14px;"></div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);margin-bottom:14px;">
+            <input type="checkbox" id="plugin-hide-menu">
+            <span id="plugin-hide-menu-note">隐藏客户端“插件”导航菜单（仅在未选择任何推荐插件时生效）</span>
+          </label>
+          <div style="display:flex;justify-content:flex-end;">
+            <button id="plugin-config-save" class="primary-button" type="button">保存插件配置</button>
+          </div>
+        </article>
+        <article class="card">
+          <h3>注册 / 上传自定义外部插件</h3>
+          <form id="plugin-register-form" style="display:grid;gap:10px;">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <input class="dialog-input" id="plugin-reg-id" type="text" maxlength="48" placeholder="插件 ID（如 screen-share）" required>
+              <input class="dialog-input" id="plugin-reg-version" type="text" maxlength="32" value="1.0.0" placeholder="插件独立版本号（如 1.0.0）" required>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <input class="dialog-input" id="plugin-reg-name" type="text" maxlength="128" placeholder="英文名称" required>
+              <input class="dialog-input" id="plugin-reg-name-zh" type="text" maxlength="128" placeholder="中文名称（可选）">
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <input class="dialog-input" id="plugin-reg-repo" type="url" maxlength="512" placeholder="插件源码仓库地址（HTTPS，可选）">
+              <input class="dialog-input" id="plugin-reg-min-client" type="text" maxlength="32" placeholder="最低客户端版本（可选，如 1.5.0）">
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <input class="dialog-input" id="plugin-reg-entry" type="text" maxlength="128" placeholder="入口文件名（如 plugin.exe）" required>
+              <select class="dialog-input" id="plugin-reg-mode">
+                <option value="upload">上传二进制到当前服务器</option>
+                <option value="url">填写外部 HTTPS 下载源</option>
+              </select>
+            </div>
+            <div id="plugin-reg-upload-row">
+              <input class="dialog-input" id="plugin-reg-file" type="file">
+            </div>
+            <div id="plugin-reg-url-row" hidden style="display:grid;gap:8px;">
+              <input class="dialog-input" id="plugin-reg-url" type="text" placeholder="外部插件 HTTPS 下载地址">
+              <input class="dialog-input" id="plugin-reg-sha256" type="text" maxlength="64" placeholder="64 位小写十六进制 SHA-256">
+            </div>
+            <input class="dialog-input" id="plugin-reg-desc" type="text" maxlength="256" placeholder="插件简介（可选）">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);">
+                <input type="checkbox" id="plugin-reg-mutual" checked>
+                <span>要求双方都安装</span>
+              </label>
+              <button id="plugin-reg-submit" class="primary-button" type="submit">注册插件</button>
+            </div>
+          </form>
+        </article>
+      </div>
+      <h3>插件目录</h3>
+      <div class="table-shell">
+        <table>
+          <thead><tr><th>插件</th><th>版本</th><th>运行方式</th><th>双方互装</th><th>来源 / SHA-256</th><th>操作</th></tr></thead>
+          <tbody id="plugins-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="panel-releases" class="panel" aria-labelledby="releases-title">
+      <div class="section-head">
+        <div>
+          <h2 id="releases-title">客户端自动更新托管</h2>
+          <p>上传最新 Windows 客户端安装包或便携版程序，旧版客户端在登录受阻或检查更新时可直接从此服务器下载更新。</p>
+        </div>
+        <span class="pill" id="release-status-pill">读取中</span>
+      </div>
+      <div class="card-grid">
+        <article class="card">
+          <h3>当前已托管版本（windows-amd64）</h3>
+          <dl class="detail-list">
+            <dt>服务端版本</dt><dd id="release-server-ver">–</dd>
+            <dt>托管版本</dt><dd id="release-cur-ver">未托管</dd>
+            <dt>更新类型</dt><dd id="release-cur-kind">–</dd>
+            <dt>文件名</dt><dd id="release-cur-file">–</dd>
+            <dt>大小</dt><dd id="release-cur-size">–</dd>
+            <dt>SHA-256</dt><dd id="release-cur-sha">–</dd>
+            <dt>发布时间</dt><dd id="release-cur-time">–</dd>
+            <dt>中文说明</dt><dd id="release-cur-notes-zh">–</dd>
+          </dl>
+          <div style="display:flex;justify-content:flex-end;margin-top:16px;">
+            <button id="release-delete-btn" class="text-button danger" type="button" hidden>删除当前托管版本</button>
+          </div>
+        </article>
+        <article class="card">
+          <h3>上传新客户端版本（最大 128 MiB）</h3>
+          <form id="release-upload-form" style="display:grid;gap:10px;">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <input class="dialog-input" id="release-version" type="text" maxlength="32" value="1.5.0-beta-2" placeholder="版本号（如 1.5.0-beta-2）" required>
+              <select class="dialog-input" id="release-kind">
+                <option value="installer">安装包（installer / TLAN-Setup.exe）</option>
+                <option value="exe">便携单文件（exe / TLAN.exe）</option>
+              </select>
+            </div>
+            <input class="dialog-input" id="release-file" type="file" accept=".exe" required>
+            <input class="dialog-input" id="release-notes-zh" type="text" maxlength="512" placeholder="中文更新说明（可选）">
+            <input class="dialog-input" id="release-notes-en" type="text" maxlength="512" placeholder="English release notes (optional)">
+            <div style="display:flex;justify-content:flex-end;">
+              <button id="release-upload-btn" class="primary-button" type="submit">上传并发布</button>
+            </div>
+          </form>
+        </article>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -504,7 +621,7 @@ __INSECURE_BANNER__
   'use strict';
   var csrfMeta = document.querySelector('meta[name="csrf-token"]');
   var csrf = csrfMeta ? csrfMeta.content : '';
-  var state = { overview: null, members: [], sessions: [], filter: 'all', query: '', panel: 'overview' };
+  var state = { overview: null, members: [], sessions: [], plugins: null, release: null, filter: 'all', query: '', panel: 'overview' };
   var renameTarget = null;
   var themeStorageKey = 'tlan_admin_theme';
 
@@ -596,10 +713,11 @@ __INSECURE_BANNER__
     options = options || {};
     var method = options.method || 'GET';
     var headers = {};
-    if (options.body !== undefined) { headers['Content-Type'] = 'application/json'; }
+    if (options.body !== undefined && !options.formData) { headers['Content-Type'] = 'application/json'; }
     if (method !== 'GET' && method !== 'HEAD') { headers['X-CSRF-Token'] = csrf; }
     var init = { method: method, credentials: 'same-origin', headers: headers };
-    if (options.body !== undefined) { init.body = JSON.stringify(options.body); }
+    if (options.formData) { init.body = options.formData; }
+    else if (options.body !== undefined) { init.body = JSON.stringify(options.body); }
     var response = await fetch(path, init);
     if (response.status === 401) {
       window.location.replace('/admin');
@@ -694,6 +812,7 @@ __INSECURE_BANNER__
       var services = [];
       if (Number(member.relay_count) > 0) { services.push('<span class="pill pill-warn">Relay ' + escapeHTML(member.relay_count) + '</span>'); }
       if (Number(member.frp_leases) > 0) { services.push('<span class="pill pill-online">FRP ' + escapeHTML(member.frp_leases) + '</span>'); }
+      if (Array.isArray(member.installed_plugins) && member.installed_plugins.length > 0) { services.push('<span class="pill">插件 ' + escapeHTML(member.installed_plugins.length) + '</span>'); }
       if (services.length === 0) { services.push('<span class="muted">–</span>'); }
       var actions = '<div class="actions">' +
         '<button class="text-button" type="button" data-action="rename" data-id="' + escapeHTML(member.id) + '" data-name="' + escapeHTML(name) + '">重命名</button>' +
@@ -757,6 +876,114 @@ __INSECURE_BANNER__
         '<td>' + status + '</td><td><span class="muted">' + escapeHTML(formatRelative(member.last_seen)) + '</span></td><td>' + relay + '</td></tr>';
     }).join('');
   }
+  function formatBytes(size) {
+    size = Number(size) || 0;
+    if (size <= 0) { return '–'; }
+    if (size < 1024) { return size + ' B'; }
+    if (size < 1024 * 1024) { return (size / 1024).toFixed(1) + ' KiB'; }
+    return (size / (1024 * 1024)).toFixed(2) + ' MiB';
+  }
+  function syncHideMenuCheckbox() {
+    var checks = document.querySelectorAll('#plugin-defaults-list input[type="checkbox"]');
+    var anyChecked = false;
+    for (var i = 0; i < checks.length; i += 1) {
+      if (checks[i].checked) { anyChecked = true; break; }
+    }
+    var hideBox = byId('plugin-hide-menu');
+    if (hideBox) {
+      if (anyChecked) { hideBox.checked = false; }
+      hideBox.disabled = anyChecked;
+    }
+  }
+  function renderPlugins() {
+    var data = state.plugins;
+    if (!data) { return; }
+    var catalog = Array.isArray(data.catalog) ? data.catalog : [];
+    var cfg = data.channel_config || { default_plugins: [], hide_plugin_menu: false };
+    var defaults = Array.isArray(cfg.default_plugins) ? cfg.default_plugins : [];
+    setText('plugins-summary', '共 ' + catalog.length + ' 个插件 · 推荐 ' + defaults.length + ' 个');
+    var listEl = byId('plugin-defaults-list');
+    if (listEl) {
+      listEl.innerHTML = catalog.map(function (item) {
+        var checked = defaults.indexOf(item.id) !== -1 ? ' checked' : '';
+        var verTag = 'v' + String(item.version || '0.0.0').replace(/^v/i, '');
+        var label = (item.name_zh ? item.name_zh + ' (' + item.name + ')' : item.name) + ' · ' + item.id;
+        return '<label style="display:flex;align-items:center;gap:8px;font-size:12px;">' +
+          '<input type="checkbox" data-default-plugin="' + escapeHTML(item.id) + '"' + checked + '>' +
+          '<span>' + escapeHTML(label) + '</span>' +
+          '<span class="pill" style="padding:2px 7px;font-family:var(--font-mono);font-size:11px;">' + escapeHTML(verTag) + '</span></label>';
+      }).join('');
+    }
+    var hideBox = byId('plugin-hide-menu');
+    if (hideBox) {
+      hideBox.checked = !!cfg.hide_plugin_menu && defaults.length === 0;
+    }
+    syncHideMenuCheckbox();
+    var body = byId('plugins-body');
+    if (body) {
+      body.innerHTML = catalog.map(function (item) {
+        var runtimePill = item.runtime === 'builtin' ? '<span class="pill pill-online">内置</span>' : '<span class="pill">外部</span>';
+        var mutualPill = item.mutual_required ? '<span class="pill pill-warn">是</span>' : '<span class="muted">否</span>';
+        var verTag = 'v' + String(item.version || '0.0.0').replace(/^v/i, '');
+        var minClientHtml = item.min_client_version ? '<br><span class="member-id">TLAN ≥ v' + escapeHTML(String(item.min_client_version).replace(/^v/i, '')) + '</span>' : '';
+        var repoHtml = '';
+        if (item.repository && /^https:\/\//i.test(item.repository)) {
+          var repoSlug = item.repository.replace(/^https?:\/\/(github\.com\/)?/i, '');
+          repoHtml = '<br><a class="member-id" href="' + escapeHTML(item.repository) + '" target="_blank" rel="noopener noreferrer">' + escapeHTML(repoSlug) + '</a>';
+        }
+        var sourceText = item.runtime === 'builtin' ? '官方独立仓库 / 内置模块' : (item.download_url || '–');
+        var shaShort = item.sha256 ? '<br><span class="member-id">' + escapeHTML(item.sha256.slice(0, 16)) + '…</span>' : '';
+        var actionHtml = item.builtin
+          ? '<span class="muted">内置不可删除</span>'
+          : '<button class="text-button danger" type="button" data-delete-plugin="' + escapeHTML(item.id) + '">删除</button>';
+        return '<tr>' +
+          '<td data-label="插件"><div class="member-name">' + escapeHTML(item.name_zh || item.name) + '</div><div class="member-id">' + escapeHTML(item.id) + '</div></td>' +
+          '<td data-label="版本"><span class="pill" style="font-family:var(--font-mono);">' + escapeHTML(verTag) + '</span>' + minClientHtml + '</td>' +
+          '<td data-label="运行方式">' + runtimePill + '</td>' +
+          '<td data-label="双方互装">' + mutualPill + '</td>' +
+          '<td data-label="来源"><span class="member-id">' + escapeHTML(sourceText) + '</span>' + repoHtml + shaShort + '</td>' +
+          '<td data-label="操作">' + actionHtml + '</td>' +
+          '</tr>';
+      }).join('');
+    }
+  }
+  function renderRelease() {
+    var data = state.release;
+    if (!data) { return; }
+    setText('release-server-ver', data.server_version || '–');
+    var pill = byId('release-status-pill');
+    var delBtn = byId('release-delete-btn');
+    if (data.available && data.release) {
+      var rel = data.release;
+      if (pill) { pill.textContent = '已托管 v' + rel.version; pill.className = 'pill pill-online'; }
+      setText('release-cur-ver', 'v' + rel.version);
+      setText('release-cur-kind', rel.kind === 'installer' ? '安装包 (installer)' : '便携单文件 (exe)');
+      setText('release-cur-file', rel.filename || '–');
+      setText('release-cur-size', formatBytes(rel.size));
+      setText('release-cur-sha', rel.sha256 || '–');
+      setText('release-cur-time', formatTime(rel.published_at));
+      setText('release-cur-notes-zh', rel.notes_zh || '–');
+      if (delBtn) { delBtn.hidden = false; }
+    } else {
+      if (pill) { pill.textContent = '尚未上传'; pill.className = 'pill pill-warn'; }
+      setText('release-cur-ver', '未托管');
+      setText('release-cur-kind', '–');
+      setText('release-cur-file', '–');
+      setText('release-cur-size', '–');
+      setText('release-cur-sha', '–');
+      setText('release-cur-time', '–');
+      setText('release-cur-notes-zh', '–');
+      if (delBtn) { delBtn.hidden = true; }
+    }
+  }
+  async function loadPlugins() {
+    state.plugins = await api('/admin/api/plugins');
+    renderPlugins();
+  }
+  async function loadRelease() {
+    state.release = await api('/admin/api/client-release?platform=windows-amd64');
+    renderRelease();
+  }
   async function loadOverview() {
     state.overview = await api('/admin/api/overview');
     renderOverview();
@@ -786,7 +1013,7 @@ __INSECURE_BANNER__
     setBusy(true);
     showGlobalError('');
     try {
-      await Promise.all([loadOverview(), loadMembers(), loadSessions(), loadSession()]);
+      await Promise.all([loadOverview(), loadMembers(), loadSessions(), loadSession(), loadPlugins(), loadRelease()]);
       setText('last-refresh', '更新于 ' + formatTime(new Date().toISOString()));
     } catch (err) {
       showGlobalError(err.message || '刷新失败');
@@ -806,10 +1033,12 @@ __INSECURE_BANNER__
     for (var j = 0; j < navItems.length; j += 1) {
       navItems[j].classList.toggle('is-active', navItems[j].getAttribute('data-panel') === name);
     }
-    var titles = { overview: '概览', members: '成员', connections: '连接' };
+    var titles = { overview: '概览', members: '成员', connections: '连接', plugins: '插件', releases: '客户端更新' };
     setText('page-title', titles[name] || '概览');
     if (name === 'members') { renderMembers(); }
     if (name === 'connections') { renderSessions(); }
+    if (name === 'plugins') { renderPlugins(); }
+    if (name === 'releases') { renderRelease(); }
   }
   function openRename(id, name) {
     renameTarget = id;
@@ -963,6 +1192,121 @@ __INSECURE_BANNER__
       await refreshAll();
     } catch (err) {
       toast(err.message || '保存网络名称失败。', 'error');
+    }
+  });
+  byId('plugin-defaults-list').addEventListener('change', syncHideMenuCheckbox);
+  byId('plugin-config-save').addEventListener('click', async function () {
+    var checks = document.querySelectorAll('#plugin-defaults-list input[type="checkbox"]');
+    var defaults = [];
+    for (var i = 0; i < checks.length; i += 1) {
+      if (checks[i].checked) { defaults.push(checks[i].getAttribute('data-default-plugin')); }
+    }
+    var hideMenu = defaults.length === 0 && !!byId('plugin-hide-menu').checked;
+    try {
+      await api('/admin/api/plugins/config', { method: 'POST', body: { default_plugins: defaults, hide_plugin_menu: hideMenu } });
+      toast('频道插件配置已保存。', 'success');
+      await refreshAll();
+    } catch (err) {
+      toast(err.message || '保存插件配置失败。', 'error');
+    }
+  });
+  byId('plugin-reg-mode').addEventListener('change', function () {
+    var isUrl = this.value === 'url';
+    byId('plugin-reg-upload-row').hidden = isUrl;
+    byId('plugin-reg-url-row').hidden = !isUrl;
+  });
+  byId('plugin-register-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    var mode = byId('plugin-reg-mode').value;
+    var manifest = {
+      id: byId('plugin-reg-id').value.trim(),
+      name: byId('plugin-reg-name').value.trim(),
+      name_zh: byId('plugin-reg-name-zh').value.trim(),
+      version: byId('plugin-reg-version').value.trim(),
+      api_version: 1,
+      description: byId('plugin-reg-desc').value.trim(),
+      runtime: 'external',
+      entrypoint: byId('plugin-reg-entry').value.trim(),
+      mutual_required: !!byId('plugin-reg-mutual').checked
+    };
+    var repoVal = byId('plugin-reg-repo').value.trim();
+    if (repoVal) { manifest.repository = repoVal; }
+    var minClientVal = byId('plugin-reg-min-client').value.trim();
+    if (minClientVal) { manifest.min_client_version = minClientVal; }
+    try {
+      if (mode === 'upload') {
+        var fileInput = byId('plugin-reg-file');
+        if (!fileInput.files || fileInput.files.length === 0) {
+          toast('请选择要上传的插件二进制文件。', 'error');
+          return;
+        }
+        var formData = new FormData();
+        formData.append('manifest', JSON.stringify(manifest));
+        formData.append('binary', fileInput.files[0]);
+        await api('/admin/api/plugins/register', { method: 'POST', formData: formData });
+      } else {
+        manifest.download_url = byId('plugin-reg-url').value.trim();
+        manifest.sha256 = byId('plugin-reg-sha256').value.trim().toLowerCase();
+        await api('/admin/api/plugins/register', { method: 'POST', body: manifest });
+      }
+      byId('plugin-register-form').reset();
+      byId('plugin-reg-version').value = '1.0.0';
+      byId('plugin-reg-upload-row').hidden = false;
+      byId('plugin-reg-url-row').hidden = true;
+      toast('插件已注册。', 'success');
+      await refreshAll();
+    } catch (err) {
+      toast(err.message || '注册插件失败。', 'error');
+    }
+  });
+  byId('plugins-body').addEventListener('click', async function (event) {
+    var btn = event.target.closest('button[data-delete-plugin]');
+    if (!btn) { return; }
+    var id = btn.getAttribute('data-delete-plugin');
+    if (!window.confirm('确认删除自定义插件 ' + id + '？')) { return; }
+    try {
+      await api('/admin/api/plugins/' + encodeURIComponent(id), { method: 'DELETE' });
+      toast('插件 ' + id + ' 已删除。', 'success');
+      await refreshAll();
+    } catch (err) {
+      toast(err.message || '删除插件失败。', 'error');
+    }
+  });
+  byId('release-upload-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    var fileInput = byId('release-file');
+    if (!fileInput.files || fileInput.files.length === 0) {
+      toast('请选择客户端更新文件。', 'error');
+      return;
+    }
+    var formData = new FormData();
+    formData.append('version', byId('release-version').value.trim());
+    formData.append('platform', 'windows-amd64');
+    formData.append('kind', byId('release-kind').value);
+    formData.append('notes_zh', byId('release-notes-zh').value.trim());
+    formData.append('notes_en', byId('release-notes-en').value.trim());
+    formData.append('file', fileInput.files[0]);
+    byId('release-upload-btn').disabled = true;
+    try {
+      await api('/admin/api/client-release', { method: 'POST', formData: formData });
+      byId('release-upload-form').reset();
+      byId('release-version').value = '1.5.0-beta-2';
+      toast('客户端版本已上传并发布。', 'success');
+      await refreshAll();
+    } catch (err) {
+      toast(err.message || '上传客户端版本失败。', 'error');
+    } finally {
+      byId('release-upload-btn').disabled = false;
+    }
+  });
+  byId('release-delete-btn').addEventListener('click', async function () {
+    if (!window.confirm('确认删除当前托管的 windows-amd64 客户端版本？')) { return; }
+    try {
+      await api('/admin/api/client-release?platform=windows-amd64', { method: 'DELETE' });
+      toast('已删除托管的客户端版本。', 'success');
+      await refreshAll();
+    } catch (err) {
+      toast(err.message || '删除客户端版本失败。', 'error');
     }
   });
   updateThemeControls();
