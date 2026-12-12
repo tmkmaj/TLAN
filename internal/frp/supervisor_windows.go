@@ -79,16 +79,24 @@ func preflightRestrictedExecutable(exePath string) error {
 	return nil
 }
 func launchRestricted(exePath, configPath, workingDir string, extraEnv map[string]string) (*launchedProcess, error) {
+	return launchRestrictedWithPIDHook(exePath, configPath, workingDir, extraEnv, nil)
+}
+
+func launchRestrictedWithPIDHook(exePath, configPath, workingDir string, extraEnv map[string]string, onPID func(pid uint32)) (*launchedProcess, error) {
 	if err := preflightRestrictedExecutable(exePath); err != nil {
 		return nil, err
 	}
-	return launchRestrictedArgs(exePath, []string{"-c", configPath}, workingDir, extraEnv)
+	return launchRestrictedArgsWithPIDHook(exePath, []string{"-c", configPath}, workingDir, extraEnv, onPID)
 }
 
 // launchRestrictedArgs is the single restricted-token process launcher used
 // by both the long-lived frpc process and short-lived frpc verify. It never
 // falls back to the administrator token.
 func launchRestrictedArgs(exePath string, args []string, workingDir string, extraEnv map[string]string) (*launchedProcess, error) {
+	return launchRestrictedArgsWithPIDHook(exePath, args, workingDir, extraEnv, nil)
+}
+
+func launchRestrictedArgsWithPIDHook(exePath string, args []string, workingDir string, extraEnv map[string]string, onPID func(pid uint32)) (*launchedProcess, error) {
 	if strings.TrimSpace(exePath) == "" {
 		return nil, fmt.Errorf("restricted frpc executable path is empty")
 	}
@@ -190,6 +198,9 @@ func launchRestrictedArgs(exePath string, args []string, workingDir string, extr
 	}
 	if err = windows.AssignProcessToJobObject(job, proc.Process); err != nil {
 		return fail(fmt.Errorf("assign frpc to owned job object: %w", err))
+	}
+	if onPID != nil && proc.ProcessId != 0 {
+		onPID(proc.ProcessId)
 	}
 	if _, err = windows.ResumeThread(proc.Thread); err != nil {
 		return fail(fmt.Errorf("resume suspended frpc: %w", err))

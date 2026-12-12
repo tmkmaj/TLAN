@@ -181,14 +181,15 @@ type PortRange struct {
 
 // Options configures a managed authorization store.
 type Options struct {
-	StatePath      string
-	ServerID       string
-	CoreVersion    string
-	LeaseTTL       time.Duration
-	Limits         Limits
-	AllowedPorts   []PortRange
-	AllowedDomains []string
-	SubDomainHost  string
+	StatePath          string
+	ServerID           string
+	CoreVersion        string
+	LeaseTTL           time.Duration
+	Limits             Limits
+	AllowedPorts       []PortRange
+	AllowedDomains     []string
+	SubDomainHost      string
+	AcquireProcessLock bool
 }
 
 // LoginRequest is the normalized identity information extracted from FRPS's
