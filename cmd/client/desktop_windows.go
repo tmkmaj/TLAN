@@ -23,11 +23,14 @@ import (
 	"github.com/private-radminlan/lanmesh/internal/clientapi"
 	"github.com/private-radminlan/lanmesh/internal/clientidentity"
 	"github.com/private-radminlan/lanmesh/internal/clientui"
+	"github.com/private-radminlan/lanmesh/internal/filetransfer"
 	"github.com/private-radminlan/lanmesh/internal/frp"
 	"github.com/private-radminlan/lanmesh/internal/mesh"
 	"github.com/private-radminlan/lanmesh/internal/network"
 	"github.com/private-radminlan/lanmesh/internal/platform"
-	"golang.org/x/sys/windows"
+	"github.com/private-radminlan/lanmesh/internal/plugins"
+	"github.com/private-radminlan/lanmesh/internal/remotedesktop"
+	"github.com/private-radminlan/lanmesh/internal/updater"
 )
 
 type desktopSession struct {
@@ -49,12 +52,12 @@ type desktop struct {
 	token                                                                                                              string
 	joinButton, joinThemeButton, joinLangButton, toggleButton, membersButton                                           *walk.PushButton
 	copyLocalIPButton, renameSelfButton, noticeDetailButton, noticeDismissButton                                       *walk.PushButton
-	railPower, railFRP, railAdmin, railDiag, railMore                                                                  *walk.PushButton
+	railPower, railFRP, railPlugins, railAdmin, railDiag, railMore                                                     *walk.PushButton
 	menuSettingsAction, menuAboutAction, menuSwitchAction, menuLeaveAction                                             *walk.Action
-	peerCopyMenuAction, peerRefreshMenuAction                                                                          *walk.Action
+	peerCopyMenuAction, peerSendFileMenuAction, peerRemoteDesktopMenuAction, peerRefreshMenuAction                     *walk.Action
 	frpCopyMenuAction, frpToggleMenuAction, frpEditMenuAction, frpDeleteMenuAction                                     *walk.Action
 	powerVisual                                                                                                        *walk.ImageView
-	joinPage, shellPage, powerPage, frpPage, connectedArea, emptyArea, notice                                          *walk.Composite
+	joinPage, shellPage, powerPage, frpPage, pluginsPage, connectedArea, emptyArea, notice                             *walk.Composite
 	joinBlueprint                                                                                                      *walk.ImageView
 	deckScanView                                                                                                       *walk.Composite
 	serverChart                                                                                                        *walk.CustomWidget
@@ -108,7 +111,9 @@ type desktop struct {
 	page                                                                                                               int
 	offState, offNetwork                                                                                               *walk.Label
 	offHint                                                                                                            *walk.Label
-	deviceName, address, badge, status, networkTitle, serverIdentity, memberCount, trafficUp, trafficDown, noticeTitle, noticeMessage *walk.Label
+	deviceName, address, badge, status, networkTitle, serverIdentity, memberCount, trafficUp, trafficDown, noticeTitle *walk.Label
+	noticeBadge                                                                                                        *alertBadge
+	noticeMessage                                                                                                      *wrappedTextBlock
 	prevTrafficSent, prevTrafficRecv                                                                                                 uint64
 	lastUpRate, lastDownRate                                                                                                         float64
 	prevTrafficAt                                                                                                                    time.Time
@@ -116,6 +121,7 @@ type desktop struct {
 	peers                                                                                                              *walk.TableView
 	peerModel                                                                                                          *desktopTableModel
 	feedback                                                                                                           clientui.Feedback
+	feedbackLevel                                                                                                      alertLevel
 	identity                                                                                                           clientidentity.Identity
 	api                                                                                                                *clientapi.Client
 	membership                                                                                                         clientapi.Membership
@@ -163,6 +169,19 @@ type desktop struct {
 	langRefreshers                                                                                                     []func()
 	pendingEnrollTarget                                                                                                string
 	pendingEnrollKey                                                                                                   string
+	peerDevices                                                                                                        []clientapi.Device
+	pluginMgr                                                                                                          *plugins.Manager
+	ftEngine                                                                                                           *filetransfer.Engine
+	rdEngine                                                                                                           *remotedesktop.Engine
+	rdViewer                                                                                                           *rdViewerManager
+	rdHostBar                                                                                                          *rdHostBanner
+	pluginsCloseOnce                                                                                                   sync.Once
+	pluginCtxMu                                                                                                        sync.Mutex
+	channelPlugins                                                                                                     core.ChannelPluginConfig
+	pluginsUI                                                                                                          *pluginsPanel
+	releaseSingleInstance                                                                                              func()
+	updateCheckedServer                                                                                                string
+	updateDialogOpen                                                                                                   bool
 }
 
 func runDesktop() {
@@ -173,6 +192,7 @@ func runDesktop() {
 	uiTest := flag.String("ui-smoke-test", "", "GUI initialization check report (no adapter)")
 	uiPreview := flag.String("ui-preview", "", "show a local UI preview with fixture data (no network)")
 	startup := flag.Bool("startup", false, "start hidden in the notification area after login")
+	waitPID := flag.Int("wait-pid", 0, "wait for previous TLAN process PID to exit after self-update")
 	flag.Parse()
 	defer releaseSmoothDrawing()
 	if *adapterTest != "" {
@@ -187,15 +207,17 @@ func runDesktop() {
 		runUIPreview(*uiPreview)
 		return
 	}
+	if *waitPID > 0 {
+		_ = updater.WaitForProcessExit(*waitPID, 12*time.Second)
+	}
+	if exePath, exeErr := os.Executable(); exeErr == nil {
+		_ = updater.CleanupStaleOldBinary(exePath)
+	}
 	settings, settingsErr := clientidentity.LoadSettings()
 	setActiveLanguage(settings.Language)
 	instance, activateEvent, alreadyRunning, err := acquireSingleInstanceNamed(singleInstanceMutexName, singleInstanceEventName)
-	if instance != 0 {
-		defer windows.CloseHandle(instance)
-	}
-	if activateEvent != 0 {
-		defer windows.CloseHandle(activateEvent)
-	}
+	instanceGuard := newSingleInstanceGuard(instance, activateEvent)
+	defer instanceGuard.Release()
 	if err == nil && alreadyRunning {
 		signalSingleInstanceEvent(singleInstanceEventName)
 		return
@@ -258,7 +280,7 @@ func runDesktop() {
 	}
 	identity.DisplayName = name
 	applyAppearancePalette(settings.Appearance)
-	a := &desktop{identity: identity, api: clientapi.New(base, token), ctx: ctx, cancel: cancel, settings: settings, stun: effectiveSTUN, startHidden: *startup, serverProbe: newServerProbeHistory(serverProbeCapacity)}
+	a := &desktop{identity: identity, api: clientapi.New(base, token), ctx: ctx, cancel: cancel, settings: settings, stun: effectiveSTUN, startHidden: *startup, serverProbe: newServerProbeHistory(serverProbeCapacity), releaseSingleInstance: instanceGuard.Release}
 	a.api.Context = ctx
 	// Reported on every control request so an operator can gate outdated clients.
 	a.api.AgentVersion = appVersion
@@ -276,6 +298,7 @@ func runDesktop() {
 		walk.MsgBox(nil, f.Title, f.Message, walk.MsgBoxOK|walk.MsgBoxIconError)
 		return
 	}
+	a.initializePlugins()
 	a.initializeFRP()
 	a.startServerProbeLoop()
 	if err = a.setupTray(); err != nil {
@@ -334,6 +357,7 @@ func runDesktop() {
 		}
 	}()
 	a.window.Run()
+	a.closePlugins()
 	a.waitFRPClose()
 	if a.session != nil {
 		<-a.session.done
@@ -392,6 +416,9 @@ func (a *desktop) retranslateUI() {
 	a.applyFRPPortRange(a.activeFRPPortRange())
 	if a.admin != nil {
 		a.admin.retranslate()
+	}
+	if a.pluginsUI != nil {
+		a.pluginsUI.retranslate()
 	}
 	a.updateTrayMenu()
 	a.requestCleanRelayout()
@@ -485,6 +512,7 @@ func (a *desktop) restoreMembership() {
 			if err != nil {
 				a.setStatus(tr("恢复失败，点击连接网络可重试。", "Restore failed. Click Connect to retry."))
 				a.showError(tr("恢复网络", "Restore network"), err)
+				a.handlePossibleVersionMismatch(err, a.api)
 				return
 			}
 			a.membership = m
@@ -501,6 +529,9 @@ func (a *desktop) restoreMembership() {
 			a.refreshFRPIdentity()
 			a.refreshFRPPortRange()
 			a.applyMembership()
+			a.syncInstalledPluginsToServer()
+			a.refreshPluginCatalog()
+			a.checkForUpdatesQuietly()
 			a.bootstrapFRPFromServer(nil)
 			if err := a.remember(); err != nil {
 				a.showError(tr("保存成员凭据", "Save credentials"), err)
@@ -646,6 +677,7 @@ func (a *desktop) join() {
 			a.setJoinBusy(false)
 			if err != nil {
 				a.showErrorWithAPI(tr("加入网络", "Join network"), err, candidate)
+				a.handlePossibleVersionMismatch(err, candidate)
 				return
 			}
 			a.pendingEnrollTarget = ""
@@ -675,6 +707,9 @@ func (a *desktop) join() {
 			a.syncFRPServerHost()
 			a.refreshFRPPortRange()
 			a.applyMembership()
+			a.syncInstalledPluginsToServer()
+			a.refreshPluginCatalog()
+			a.checkForUpdatesQuietly()
 			a.bootstrapFRPFromServer(nil)
 			if err := a.remember(); err != nil {
 				a.showError(tr("保存成员凭据", "Save credentials"), err)
@@ -917,6 +952,8 @@ func (a *desktop) applyMembership() {
 		_ = a.deviceName.SetText(a.identity.DisplayName)
 	}
 	a.updateConnectedServerDisplays()
+	a.applyChannelPluginPolicy(a.membership.ChannelPlugins)
+	a.syncPluginPeerContext()
 	a.setPoweredOff()
 }
 func (a *desktop) toggleAdvancedConnection() {
@@ -1063,6 +1100,7 @@ func (a *desktop) startPower() {
 				a.setPoweredOff()
 				if err != nil {
 					a.showError(tr("开启虚拟网络", "Connect Virtual LAN"), err)
+					a.handlePossibleVersionMismatch(err, &api)
 				}
 			})
 			return
@@ -1077,6 +1115,9 @@ func (a *desktop) startPower() {
 			a.networkTitle.SetText(m.Network.Name)
 			a.setOffState(tr("已连接", "Connected"), uiSuccess)
 			a.offNetwork.SetText(m.Network.Name)
+			a.applyChannelPluginPolicy(m.ChannelPlugins)
+			a.syncInstalledPluginsToServer()
+			a.syncPluginPeerContext()
 			a.showPage(pagePower)
 			a.badge.SetText("● " + tr("本机在线", "Online"))
 			a.badge.SetTextColor(uiSuccess)
@@ -1200,6 +1241,7 @@ func (a *desktop) setPoweredOff() {
 	setLabelIfChanged(a.trafficUp, formatTrafficLine(true, 0, 0))
 	setLabelIfChanged(a.trafficDown, formatTrafficLine(false, 0, 0))
 	setLabelIfChanged(a.memberCount, tr("未连接", "Offline"))
+	a.syncPluginPeerContext()
 	a.showPage(pagePower)
 }
 
@@ -1280,6 +1322,10 @@ func (a *desktop) copyPeerIPAt(index int) {
 }
 
 func (a *desktop) handlePeerTableMouseUp(button walk.MouseButton) {
+	if button == walk.RightButton {
+		a.updatePeerContextMenuState()
+		return
+	}
 	if button != walk.LeftButton || a.peers == nil || a.peers.IsDisposed() {
 		return
 	}
@@ -1334,6 +1380,7 @@ func (a *desktop) refreshMembers() {
 					setLabelIfChanged(a.offNetwork, name)
 				}
 				a.updateConnectedServerDisplays()
+				a.applyChannelPluginPolicy(sessionSnapshot.ChannelPlugins)
 			}
 			if a.engine == nil || core.NetworkID(a.membership.Network.ID) != nid {
 				return
@@ -1344,6 +1391,7 @@ func (a *desktop) refreshMembers() {
 			}
 			a.members = members
 			a.updateStatus()
+			a.syncPluginPeerContext()
 		})
 	}()
 }
@@ -1360,8 +1408,13 @@ func (a *desktop) updateStatus() {
 		return
 	}
 	peers := make(map[string]mesh.PeerStatus)
+	peerPaths := make(map[string]string, len(s.Peers))
 	for _, p := range s.Peers {
 		peers[p.ID] = p
+		peerPaths[p.ID] = p.Path
+	}
+	if a.rdEngine != nil {
+		a.rdEngine.UpdatePeerPaths(peerPaths)
 	}
 	rows := [][]string{}
 	online := 0
@@ -1408,7 +1461,9 @@ func (a *desktop) updateStatus() {
 		}
 		rows = append(rows, []string{name, member.VirtualIP, state, path, delay})
 	}
+	a.peerDevices = members
 	a.peerModel.setRows(rows)
+	a.updatePeerContextMenuState()
 	if widgetOwnVisible(a.peers) != (len(rows) > 0) {
 		a.peers.SetVisible(len(rows) > 0)
 	}
@@ -1482,6 +1537,10 @@ func (a *desktop) leaveNetwork() {
 			a.membership = clientapi.Membership{}
 			a.api.Token = ""
 			a.members = nil
+			a.peerDevices = nil
+			a.channelPlugins = core.ChannelPluginConfig{}
+			a.applyChannelPluginPolicy(core.ChannelPluginConfig{})
+			a.syncPluginPeerContext()
 			a.code.SetText("")
 			a.token = ""
 			a.address.SetText(tr("尚未分配 IP", "No IP"))
