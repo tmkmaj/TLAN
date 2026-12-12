@@ -57,6 +57,8 @@ type ServerConfig struct {
 	// Empty disables the gate. Beta builds are never gated.
 	MinClientVersion string `yaml:"min_client_version,omitempty"`
 	RelayQueueDepth  int    `yaml:"relay_queue_depth,omitempty"`
+	PluginsDir       string `yaml:"plugins_dir,omitempty"`
+	ReleasesDir      string `yaml:"releases_dir,omitempty"`
 }
 
 type StorageConfig struct {
@@ -305,6 +307,12 @@ func (c Config) Validate() error {
 	}
 	if c.Server.RelayQueueDepth < 0 || c.Server.RelayQueueDepth > 8192 {
 		return errors.New("server.relay_queue_depth must be 0-8192")
+	}
+	if strings.ContainsAny(c.Server.PluginsDir, "\r\n\x00") {
+		return errors.New("server.plugins_dir contains invalid characters")
+	}
+	if strings.ContainsAny(c.Server.ReleasesDir, "\r\n\x00") {
+		return errors.New("server.releases_dir contains invalid characters")
 	}
 	if (c.Server.TLSCert == "") != (c.Server.TLSKey == "") {
 		return errors.New("server.tls_cert and server.tls_key must be set together")
@@ -804,9 +812,31 @@ func validateHostPort(field, value string) error {
 
 func (c Config) StateFile() string { return filepath.Join(c.Storage.DataDir, "state.json") }
 
+// PluginsDir returns the server directory used to store uploaded plugin artifacts.
+func (c Config) PluginsDir() string {
+	if dir := strings.TrimSpace(c.Server.PluginsDir); dir != "" {
+		return dir
+	}
+	return filepath.Join(c.Storage.DataDir, "plugins")
+}
+
+// ReleasesDir returns the server directory used to store hosted client update binaries.
+func (c Config) ReleasesDir() string {
+	if dir := strings.TrimSpace(c.Server.ReleasesDir); dir != "" {
+		return dir
+	}
+	return filepath.Join(c.Storage.DataDir, "releases")
+}
+
 func (c Config) EnsureDataDir() error {
 	if err := os.MkdirAll(c.Storage.DataDir, 0o750); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Join(c.PluginsDir(), "artifacts"), 0o750); err != nil {
+		return fmt.Errorf("create plugins artifacts directory: %w", err)
+	}
+	if err := os.MkdirAll(c.ReleasesDir(), 0o750); err != nil {
+		return fmt.Errorf("create releases directory: %w", err)
 	}
 	return nil
 }
