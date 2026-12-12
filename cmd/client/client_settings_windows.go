@@ -84,9 +84,10 @@ func (a *desktop) showClientSettingsDialog() {
 			}},
 			themedCheckBox(&multipath, tr("低延迟优化（小包双发）", "Low-latency multipath replication"), a.settings.MultipathReplication),
 			Composite{MinSize: Size{Height: 1}, MaxSize: Size{Height: 1}, Background: SolidColorBrush{Color: uiBorder}},
-			Composite{Background: SolidColorBrush{Color: uiWhite}, Layout: HBox{MarginsZero: true, Spacing: 10}, Children: []Widget{
+			Composite{Background: SolidColorBrush{Color: uiWhite}, Layout: HBox{MarginsZero: true, Spacing: 8}, Children: []Widget{
 				Label{Text: appName + " " + appVersion, TextColor: uiMuted, Font: uiFont(9, false), NoPrefix: true},
 				HSpacer{},
+				compactButton(nil, tr("检查更新", "Check Updates"), btnSecondary, 108, a.checkForUpdatesManual),
 				compactButton(nil, tr("关于本软件", "About"), btnSecondary, 90, a.showVersionInfo),
 			}},
 			VSpacer{StretchFactor: 1},
@@ -179,6 +180,7 @@ func (a *desktop) applyLocalRenameImmediate(valid string) {
 		}
 	}
 	a.updateStatus()
+	a.syncPluginPeerContext()
 	a.requestCleanRelayout()
 }
 
