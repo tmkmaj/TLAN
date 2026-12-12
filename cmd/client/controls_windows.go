@@ -398,6 +398,10 @@ func actionButton(assign **walk.PushButton, text string, primary bool, width int
 func compactButton(assign **walk.PushButton, text string, variant buttonVariant, width int, clicked func()) actionView {
 	return makeActionView(assign, text, variant, width, 30, 7, 9, variant == btnPrimary, clicked)
 }
+
+func headerCompactButton(assign **walk.PushButton, text string, variant buttonVariant, width int, clicked func()) actionView {
+	return makeActionView(assign, text, variant, width, 28, 7, 9, variant == btnPrimary, clicked)
+}
 func highContrastEnabled() bool {
 	var hc win.HIGHCONTRAST
 	hc.CbSize = uint32(unsafe.Sizeof(hc))
@@ -459,6 +463,14 @@ func navButtonSize(icon string) Size {
 			return Size{Width: 136, Height: 36}
 		}
 		return Size{Width: 112, Height: 36}
+	case "plugins":
+		if lang == langRU {
+			return Size{Width: 112, Height: 36}
+		}
+		if wide {
+			return Size{Width: 106, Height: 36}
+		}
+		return Size{Width: 92, Height: 36}
 	case "admin":
 		if wide {
 			return Size{Width: 132, Height: 36}
@@ -551,7 +563,40 @@ func (v actionView) Create(builder *Builder) error {
 	if radius <= 0 {
 		radius = 8
 	}
-	return walk.InitWrapperWindow(&paintedButton{PushButton: b, variant: variant, radius: radius, power: v.power})
+	pb := &paintedButton{PushButton: b, variant: variant, radius: radius, power: v.power}
+	registerPaintedButton(b, pb)
+	b.Disposing().Attach(func() { unregisterPaintedButton(b) })
+	return walk.InitWrapperWindow(pb)
+}
+
+var (
+	paintedButtonsMu sync.RWMutex
+	paintedButtons   = map[*walk.PushButton]*paintedButton{}
+)
+
+func registerPaintedButton(b *walk.PushButton, pb *paintedButton) {
+	paintedButtonsMu.Lock()
+	paintedButtons[b] = pb
+	paintedButtonsMu.Unlock()
+}
+
+func unregisterPaintedButton(b *walk.PushButton) {
+	paintedButtonsMu.Lock()
+	delete(paintedButtons, b)
+	paintedButtonsMu.Unlock()
+}
+
+func setActionButtonVariant(b *walk.PushButton, variant buttonVariant) {
+	if b == nil || b.IsDisposed() {
+		return
+	}
+	paintedButtonsMu.RLock()
+	pb := paintedButtons[b]
+	paintedButtonsMu.RUnlock()
+	if pb != nil {
+		pb.variant = variant
+		_ = b.Invalidate()
+	}
 }
 
 func stepProgress(cur *float64, target, factor, eps float64) bool {
@@ -1556,4 +1601,598 @@ func makeRightArrowView(width, height, centerYDP int, bg func() walk.Color, fg f
 		MaxSize: Size{Width: width, Height: height},
 		Mode:    ImageViewModeIdeal,
 	}
+}
+
+type alertLevel uint8
+
+const (
+	alertError alertLevel = iota
+	alertWarning
+	alertInfo
+)
+
+type fixedBoxLayoutItem struct {
+	walk.LayoutItemBase
+	size walk.Size
+}
+
+func (*fixedBoxLayoutItem) LayoutFlags() walk.LayoutFlags { return 0 }
+func (li *fixedBoxLayoutItem) MinSize() walk.Size         { return li.size }
+func (li *fixedBoxLayoutItem) IdealSize() walk.Size       { return li.size }
+
+type alertBadgeView struct {
+	CustomWidget
+	assign **alertBadge
+	size   int
+	level  alertLevel
+	bgFn   func() walk.Color
+}
+
+type alertBadge struct {
+	*walk.CustomWidget
+	size  int
+	level alertLevel
+	bgFn  func() walk.Color
+}
+
+func newAlertBadgeView(assign **alertBadge, size int, level alertLevel, bgFn func() walk.Color) alertBadgeView {
+	return alertBadgeView{
+		CustomWidget: CustomWidget{
+			MinSize:             Size{Width: size, Height: size},
+			MaxSize:             Size{Width: size, Height: size},
+			ClearsBackground:    false,
+			InvalidatesOnResize: true,
+		},
+		assign: assign,
+		size:   size,
+		level:  level,
+		bgFn:   bgFn,
+	}
+}
+
+func (v alertBadgeView) Create(builder *Builder) error {
+	var cw *walk.CustomWidget
+	badge := &alertBadge{
+		size:  v.size,
+		level: v.level,
+		bgFn:  v.bgFn,
+	}
+	v.CustomWidget.AssignTo = &cw
+	v.CustomWidget.Paint = func(canvas *walk.Canvas, _ walk.Rectangle) error {
+		return badge.paint(canvas)
+	}
+	if err := v.CustomWidget.Create(builder); err != nil {
+		return err
+	}
+	badge.CustomWidget = cw
+	if err := walk.InitWrapperWindow(badge); err != nil {
+		return err
+	}
+	if v.assign != nil {
+		*v.assign = badge
+	}
+	return nil
+}
+
+func (b *alertBadge) CreateLayoutItem(ctx *walk.LayoutContext) walk.LayoutItem {
+	dpi := ctx.DPI()
+	if dpi <= 0 {
+		dpi = b.DPI()
+	}
+	px := walk.IntFrom96DPI(b.size, dpi)
+	return &fixedBoxLayoutItem{size: walk.Size{Width: px, Height: px}}
+}
+
+func (b *alertBadge) SetLevel(level alertLevel) {
+	if b == nil {
+		return
+	}
+	b.level = level
+	if b.CustomWidget != nil && !b.IsDisposed() {
+		_ = b.Invalidate()
+	}
+}
+
+func (b *alertBadge) paint(canvas *walk.Canvas) error {
+	if b == nil || b.CustomWidget == nil || b.IsDisposed() {
+		return nil
+	}
+	cb := b.ClientBoundsPixels()
+	if cb.Width <= 0 || cb.Height <= 0 {
+		return nil
+	}
+	parentBg := uiWhite
+	if b.bgFn != nil {
+		parentBg = b.bgFn()
+	}
+	r := win.RECT{Right: int32(cb.Width), Bottom: int32(cb.Height)}
+	return drawBufferedSmooth(canvas.HDC(), r, parentBg, func(c *smoothCanvas, local win.RECT) {
+		w := int(local.Right - local.Left)
+		h := int(local.Bottom - local.Top)
+		d := w
+		if h < d {
+			d = h
+		}
+		d -= 2
+		if d < 12 {
+			return
+		}
+		x := int(local.Left) + (w-d)/2
+		y := int(local.Top) + (h-d)/2
+		cx := x + d/2
+		cy := y + d/2
+
+		accent := uiDanger
+		switch b.level {
+		case alertWarning:
+			accent = uiWarning
+		case alertInfo:
+			accent = uiBlue
+		}
+		tintAmt := 0.13
+		ringAmt := 0.38
+		if activePalette == darkPalette {
+			tintAmt = 0.20
+			ringAmt = 0.44
+		}
+		fill := mixColor(parentBg, accent, tintAmt)
+		ringCol := mixColor(parentBg, accent, ringAmt)
+		c.circle(x, y, d, fill)
+		c.ring(x, y, d, ringCol, float32(math.Max(1.2, float64(d)*0.036)))
+
+		stroke := float32(math.Max(2.0, float64(d)*0.095))
+		dotD := int(math.Max(3, math.Round(float64(d)*0.115)))
+		if b.level == alertInfo {
+			dotCY := cy - int(math.Round(float64(d)*0.19))
+			c.circle(cx-dotD/2, dotCY-dotD/2, dotD, accent)
+			stemTop := cy - int(math.Round(float64(d)*0.04))
+			stemBot := cy + int(math.Round(float64(d)*0.22))
+			c.lineAlpha(cx, stemTop, cx, stemBot, accent, 255, stroke)
+			return
+		}
+		stemTop := cy - int(math.Round(float64(d)*0.22))
+		stemBot := cy + int(math.Round(float64(d)*0.05))
+		c.lineAlpha(cx, stemTop, cx, stemBot, accent, 255, stroke)
+		dotCY := cy + int(math.Round(float64(d)*0.20))
+		c.circle(cx-dotD/2, dotCY-dotD/2, dotD, accent)
+	})
+}
+
+func createGDIFont(spec Font, dpi int) win.HFONT {
+	if dpi <= 0 {
+		dpi = 96
+	}
+	pt := spec.PointSize
+	if pt <= 0 {
+		pt = 9
+	}
+	family := strings.TrimSpace(spec.Family)
+	if family == "" {
+		family = "Microsoft YaHei UI"
+	}
+	var lf win.LOGFONT
+	lf.LfHeight = -int32(math.Round(float64(pt) * float64(dpi) / 72.0))
+	if spec.Bold {
+		lf.LfWeight = win.FW_BOLD
+	} else {
+		lf.LfWeight = win.FW_NORMAL
+	}
+	lf.LfCharSet = win.DEFAULT_CHARSET
+	lf.LfQuality = 5 // CLEARTYPE_QUALITY
+	if src, err := windows.UTF16FromString(family); err == nil {
+		copy(lf.LfFaceName[:], src)
+	}
+	return win.CreateFontIndirect(&lf)
+}
+
+func measureWrappedTextPixels(text string, spec Font, dpi, widthPx int) int {
+	norm := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	if strings.TrimSpace(norm) == "" {
+		return 0
+	}
+	if dpi <= 0 {
+		dpi = 96
+	}
+	if widthPx < 40 {
+		widthPx = 40
+	}
+	dc := win.GetDC(0)
+	if dc == 0 {
+		return walk.IntFrom96DPI(22, dpi)
+	}
+	defer win.ReleaseDC(0, dc)
+
+	hFont := createGDIFont(spec, dpi)
+	if hFont == 0 {
+		return walk.IntFrom96DPI(22, dpi)
+	}
+	defer win.DeleteObject(win.HGDIOBJ(hFont))
+
+	old := win.SelectObject(dc, win.HGDIOBJ(hFont))
+	defer win.SelectObject(dc, old)
+
+	ptr, err := syscall.UTF16PtrFromString(norm)
+	if err != nil {
+		return walk.IntFrom96DPI(22, dpi)
+	}
+	r := win.RECT{Left: 0, Top: 0, Right: int32(widthPx), Bottom: 0}
+	flags := uint32(win.DT_LEFT | win.DT_TOP | win.DT_WORDBREAK | win.DT_EDITCONTROL | win.DT_NOPREFIX | win.DT_CALCRECT)
+	h := int(win.DrawTextEx(dc, ptr, -1, &r, flags, nil))
+	if int(r.Bottom) > h {
+		h = int(r.Bottom)
+	}
+	if h <= 0 {
+		h = walk.IntFrom96DPI(20, dpi)
+	}
+	pad := walk.IntFrom96DPI(4, dpi)
+	if pad < 4 {
+		pad = 4
+	}
+	return h + pad
+}
+
+type wrappedTextView struct {
+	CustomWidget
+	assign       **wrappedTextBlock
+	text         string
+	fontSpec     Font
+	colorFn      func() walk.Color
+	bgFn         func() walk.Color
+	maxLines     int
+	defaultWidth int
+}
+
+type wrappedTextBlock struct {
+	*walk.CustomWidget
+	text         string
+	fontSpec     Font
+	colorFn      func() walk.Color
+	bgFn         func() walk.Color
+	maxLines     int
+	defaultWidth int
+	lastHeight   int
+}
+
+type wrappedTextLayoutItem struct {
+	walk.LayoutItemBase
+	block *wrappedTextBlock
+	dpi   int
+}
+
+func (*wrappedTextLayoutItem) LayoutFlags() walk.LayoutFlags {
+	return walk.ShrinkableHorz | walk.GrowableHorz | walk.GreedyHorz
+}
+
+func (*wrappedTextLayoutItem) HasHeightForWidth() bool { return true }
+
+func (li *wrappedTextLayoutItem) HeightForWidth(width int) int {
+	return li.block.MeasureHeightPixels(width, li.dpi)
+}
+
+func (li *wrappedTextLayoutItem) MinSize() walk.Size {
+	w := walk.IntFrom96DPI(li.block.defaultWidth, li.dpi)
+	if minW := walk.IntFrom96DPI(220, li.dpi); w < minW {
+		w = minW
+	}
+	h := li.block.MeasureHeightPixels(w, li.dpi)
+	if li.block.lastHeight > 0 {
+		h = li.block.lastHeight
+	}
+	return walk.Size{Width: walk.IntFrom96DPI(120, li.dpi), Height: h}
+}
+
+func (li *wrappedTextLayoutItem) IdealSize() walk.Size {
+	return li.MinSize()
+}
+
+func newWrappedTextView(assign **wrappedTextBlock, text string, fontSpec Font, colorFn, bgFn func() walk.Color, defaultWidthDP, maxLines int) wrappedTextView {
+	return wrappedTextView{
+		CustomWidget: CustomWidget{
+			ClearsBackground:    false,
+			InvalidatesOnResize: true,
+		},
+		assign:       assign,
+		text:         text,
+		fontSpec:     fontSpec,
+		colorFn:      colorFn,
+		bgFn:         bgFn,
+		maxLines:     maxLines,
+		defaultWidth: defaultWidthDP,
+	}
+}
+
+func (v wrappedTextView) Create(builder *Builder) error {
+	var cw *walk.CustomWidget
+	block := &wrappedTextBlock{
+		text:         v.text,
+		fontSpec:     v.fontSpec,
+		colorFn:      v.colorFn,
+		bgFn:         v.bgFn,
+		maxLines:     v.maxLines,
+		defaultWidth: v.defaultWidth,
+	}
+	v.CustomWidget.AssignTo = &cw
+	v.CustomWidget.Paint = func(canvas *walk.Canvas, _ walk.Rectangle) error {
+		return block.paint(canvas)
+	}
+	if err := v.CustomWidget.Create(builder); err != nil {
+		return err
+	}
+	block.CustomWidget = cw
+	if err := walk.InitWrapperWindow(block); err != nil {
+		return err
+	}
+	if v.assign != nil {
+		*v.assign = block
+	}
+	return nil
+}
+
+func (b *wrappedTextBlock) CreateLayoutItem(ctx *walk.LayoutContext) walk.LayoutItem {
+	dpi := ctx.DPI()
+	if dpi <= 0 && b.CustomWidget != nil {
+		dpi = b.DPI()
+	}
+	if dpi <= 0 {
+		dpi = 96
+	}
+	return &wrappedTextLayoutItem{block: b, dpi: dpi}
+}
+
+func (b *wrappedTextBlock) Text() string {
+	if b == nil {
+		return ""
+	}
+	return b.text
+}
+
+func (b *wrappedTextBlock) SetText(text string) {
+	if b == nil {
+		return
+	}
+	b.text = text
+	b.lastHeight = 0
+	if b.CustomWidget != nil && !b.IsDisposed() {
+		if w := b.ClientBoundsPixels().Width; w > 40 {
+			b.SyncHeightForWidth(w)
+		}
+		_ = b.Invalidate()
+	}
+}
+
+func (b *wrappedTextBlock) MeasureHeightPixels(widthPx, dpi int) int {
+	if b == nil || strings.TrimSpace(b.text) == "" {
+		return 0
+	}
+	h := measureWrappedTextPixels(b.text, b.fontSpec, dpi, widthPx)
+	if b.maxLines > 0 {
+		single := measureWrappedTextPixels("Ag中", b.fontSpec, dpi, 10000)
+		pad := walk.IntFrom96DPI(4, dpi)
+		if pad < 4 {
+			pad = 4
+		}
+		lineH := single - pad
+		if lineH < 12 {
+			lineH = 12
+		}
+		maxH := lineH*b.maxLines + pad
+		if h > maxH {
+			h = maxH
+		}
+	}
+	return h
+}
+
+func (b *wrappedTextBlock) SyncHeightForWidth(widthPx int) bool {
+	if b == nil || b.CustomWidget == nil || b.IsDisposed() || widthPx <= 0 {
+		return false
+	}
+	dpi := b.DPI()
+	h := b.MeasureHeightPixels(widthPx, dpi)
+	if h == b.lastHeight {
+		return false
+	}
+	b.lastHeight = h
+	_ = b.Invalidate()
+	return true
+}
+
+func (b *wrappedTextBlock) paint(canvas *walk.Canvas) error {
+	if b == nil || b.CustomWidget == nil || b.IsDisposed() {
+		return nil
+	}
+	cb := b.ClientBoundsPixels()
+	if cb.Width <= 0 || cb.Height <= 0 {
+		return nil
+	}
+	bg := uiWhite
+	if b.bgFn != nil {
+		bg = b.bgFn()
+	}
+	fg := uiInk
+	if b.colorFn != nil {
+		fg = b.colorFn()
+	}
+	dpi := b.DPI()
+	norm := strings.ReplaceAll(strings.ReplaceAll(b.text, "\r\n", "\n"), "\r", "\n")
+	if b.maxLines > 0 && strings.TrimSpace(norm) != "" && measureWrappedTextPixels(norm, b.fontSpec, dpi, cb.Width) > cb.Height {
+		runes := []rune(norm)
+		lo, hi := 0, len(runes)
+		best := "…"
+		for lo <= hi {
+			mid := (lo + hi) / 2
+			candidate := strings.TrimRight(string(runes[:mid]), " \t\n") + "…"
+			if measureWrappedTextPixels(candidate, b.fontSpec, dpi, cb.Width) <= cb.Height {
+				best = candidate
+				lo = mid + 1
+			} else {
+				hi = mid - 1
+			}
+		}
+		norm = best
+	}
+	r := win.RECT{Right: int32(cb.Width), Bottom: int32(cb.Height)}
+	return drawBufferedDC(canvas.HDC(), r, bg, func(dc win.HDC, sc *smoothCanvas, local win.RECT) {
+		sc.dispose()
+		if strings.TrimSpace(norm) == "" {
+			return
+		}
+		hFont := createGDIFont(b.fontSpec, dpi)
+		if hFont == 0 {
+			return
+		}
+		defer win.DeleteObject(win.HGDIOBJ(hFont))
+		saved := win.SaveDC(dc)
+		win.SelectObject(dc, win.HGDIOBJ(hFont))
+		win.SetBkMode(dc, win.TRANSPARENT)
+		win.SetTextColor(dc, win.COLORREF(fg))
+		if ptr, err := syscall.UTF16PtrFromString(norm); err == nil {
+			flags := uint32(win.DT_LEFT | win.DT_TOP | win.DT_WORDBREAK | win.DT_EDITCONTROL | win.DT_NOPREFIX)
+			textRect := local
+			win.DrawTextEx(dc, ptr, -1, &textRect, flags, nil)
+		}
+		win.RestoreDC(dc, saved)
+	})
+}
+
+func normalizeWinNewlines(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	return strings.ReplaceAll(s, "\n", "\r\n")
+}
+
+func styleFramelessReadOnlyEdit(edit *walk.TextEdit) {
+	if edit == nil || edit.IsDisposed() {
+		return
+	}
+	h := edit.Handle()
+	style := win.GetWindowLong(h, win.GWL_STYLE)
+	win.SetWindowLong(h, win.GWL_STYLE, style&^win.WS_BORDER)
+	ex := win.GetWindowLong(h, win.GWL_EXSTYLE)
+	win.SetWindowLong(h, win.GWL_EXSTYLE, ex&^win.WS_EX_CLIENTEDGE)
+	win.SetWindowPos(h, 0, 0, 0, 0, 0, win.SWP_FRAMECHANGED|win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOZORDER|win.SWP_NOACTIVATE)
+	edit.GraphicsEffects().Clear()
+	const (
+		emSetMargins  = 0x00D3
+		ecLeftMargin  = 0x0001
+		ecRightMargin = 0x0002
+	)
+	pad := uint32(walk.IntFrom96DPI(4, edit.DPI()))
+	win.SendMessage(h, emSetMargins, ecLeftMargin|ecRightMargin, uintptr((pad<<16)|pad))
+	edit.SetTextSelection(0, 0)
+}
+
+type smoothProgressBarView struct {
+	CustomWidget
+	assign **smoothProgressBar
+	height int
+	bgFn   func() walk.Color
+}
+
+type smoothProgressBar struct {
+	*walk.CustomWidget
+	height   int
+	bgFn     func() walk.Color
+	progress float64 // 0.0 .. 1.0
+}
+
+func newSmoothProgressBarView(assign **smoothProgressBar, heightDP int, bgFn func() walk.Color) smoothProgressBarView {
+	if heightDP <= 0 {
+		heightDP = 10
+	}
+	return smoothProgressBarView{
+		CustomWidget: CustomWidget{
+			MinSize:             Size{Height: heightDP},
+			MaxSize:             Size{Height: heightDP},
+			ClearsBackground:    false,
+			InvalidatesOnResize: true,
+		},
+		assign: assign,
+		height: heightDP,
+		bgFn:   bgFn,
+	}
+}
+
+func (v smoothProgressBarView) Create(builder *Builder) error {
+	var cw *walk.CustomWidget
+	bar := &smoothProgressBar{
+		height: v.height,
+		bgFn:   v.bgFn,
+	}
+	v.CustomWidget.AssignTo = &cw
+	v.CustomWidget.Paint = func(canvas *walk.Canvas, _ walk.Rectangle) error {
+		return bar.paint(canvas)
+	}
+	if err := v.CustomWidget.Create(builder); err != nil {
+		return err
+	}
+	bar.CustomWidget = cw
+	if err := walk.InitWrapperWindow(bar); err != nil {
+		return err
+	}
+	if v.assign != nil {
+		*v.assign = bar
+	}
+	return nil
+}
+
+func (p *smoothProgressBar) SetProgress(ratio float64) {
+	if p == nil {
+		return
+	}
+	if ratio < 0 {
+		ratio = 0
+	} else if ratio > 1 {
+		ratio = 1
+	}
+	p.progress = ratio
+	if p.CustomWidget != nil && !p.IsDisposed() {
+		_ = p.Invalidate()
+	}
+}
+
+func (p *smoothProgressBar) Progress() float64 {
+	if p == nil {
+		return 0
+	}
+	return p.progress
+}
+
+func (p *smoothProgressBar) paint(canvas *walk.Canvas) error {
+	if p == nil || p.CustomWidget == nil || p.IsDisposed() {
+		return nil
+	}
+	cb := p.ClientBoundsPixels()
+	if cb.Width <= 0 || cb.Height <= 0 {
+		return nil
+	}
+	parentBg := uiWhite
+	if p.bgFn != nil {
+		parentBg = p.bgFn()
+	}
+	r := win.RECT{Right: int32(cb.Width), Bottom: int32(cb.Height)}
+	return drawBufferedSmooth(canvas.HDC(), r, parentBg, func(c *smoothCanvas, local win.RECT) {
+		track := win.RECT{Left: local.Left, Top: local.Top + 1, Right: local.Right - 1, Bottom: local.Bottom - 1}
+		if track.Right <= track.Left+4 || track.Bottom <= track.Top+2 {
+			return
+		}
+		rad := int(track.Bottom-track.Top) / 2
+		if rad < 2 {
+			rad = 2
+		}
+		brd := uiBorder
+		c.rounded(track, rad, uiTableAlt, &brd)
+		if p.progress > 0.001 {
+			w := int(math.Round(float64(track.Right-track.Left) * p.progress))
+			minW := rad * 2
+			if w < minW {
+				w = minW
+			}
+			if track.Left+int32(w) > track.Right {
+				w = int(track.Right - track.Left)
+			}
+			fill := win.RECT{Left: track.Left, Top: track.Top, Right: track.Left + int32(w), Bottom: track.Bottom}
+			c.roundedGradient(fill, rad, uiBlueHover, uiBlue, nil, 0)
+		}
+	})
 }
