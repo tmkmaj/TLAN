@@ -1073,3 +1073,72 @@ func TestAcquireProcessLockPreventsConcurrentWriters(t *testing.T) {
 		t.Fatalf("second Close: %v", err)
 	}
 }
+
+func TestNewLockedStoreRejectedSecondInstanceLeavesLeasesUntouched(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "frp-leases.json")
+	first, err := NewLockedStore(Options{
+		StatePath:    path,
+		ServerID:     "frps-managed-1",
+		CoreVersion:  "0.71.1",
+		AllowedPorts: []PortRange{{Start: 30000, End: 30099}},
+	})
+	if err != nil {
+		t.Fatalf("first NewLockedStore: %v", err)
+	}
+	t.Cleanup(func() { _ = first.Close() })
+
+	lease, err := first.Issue("net-a", "dev-a", "frps-managed-1", []Rule{
+		{ID: "rule-1", ProxyName: "tlan_1", Type: "tcp", RemotePort: 30001, BindPort: 8080},
+	})
+	if err != nil {
+		t.Fatalf("issue lease: %v", err)
+	}
+	beforeBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Second instance with narrower allowed_ports would revoke port 30001 during load()
+	// if it loaded before acquiring the lock. It must fail with ErrLocked and not touch disk.
+	_, err = NewLockedStore(Options{
+		StatePath:    path,
+		ServerID:     "frps-managed-1",
+		CoreVersion:  "0.71.1",
+		AllowedPorts: []PortRange{{Start: 30050, End: 30099}},
+	})
+	if !errors.Is(err, filelock.ErrLocked) {
+		t.Fatalf("second NewLockedStore = %v, want filelock.ErrLocked", err)
+	}
+	afterBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterBytes) != string(beforeBytes) {
+		t.Fatalf("rejected second instance modified %s:\nbefore=%s\nafter=%s", path, beforeBytes, afterBytes)
+	}
+	if strings.Contains(string(afterBytes), "revoked_at") {
+		t.Fatalf("rejected second instance wrote revoked_at tombstone: %s", afterBytes)
+	}
+	if _, err := os.Stat(path + ".bak"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rejected second instance created unexpected backup file: err=%v", err)
+	}
+
+	// Closing first instance and reopening with original policy must still show active lease.
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewLockedStore(Options{
+		StatePath:    path,
+		ServerID:     "frps-managed-1",
+		CoreVersion:  "0.71.1",
+		AllowedPorts: []PortRange{{Start: 30000, End: 30099}},
+	})
+	if err != nil {
+		t.Fatalf("reopen NewLockedStore: %v", err)
+	}
+	defer reopened.Close()
+	status, err := reopened.Status(lease.LeaseID, "net-a", "dev-a")
+	if err != nil || status.Revoked {
+		t.Fatalf("lease status after rejected second instance = %+v, err=%v", status, err)
+	}
+}
