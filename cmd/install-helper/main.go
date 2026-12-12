@@ -32,7 +32,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("expected prepare, probe, ports or verify-elf")
+		return errors.New("expected prepare, probe, ports, check-host or verify-elf")
 	}
 	switch args[0] {
 	case "prepare":
@@ -44,19 +44,17 @@ func run(args []string) error {
 			publicHost = strings.TrimSpace(args[3])
 		}
 		return prepare(args[1], args[2], publicHost)
+	case "check-host":
+		if len(args) != 2 {
+			return errors.New("check-host PUBLIC_HOST")
+		}
+		return checkPublicHost(args[1])
 	case "probe":
-		if len(args) != 3 && len(args) != 4 {
-			return errors.New("probe http|https SECONDS [ENDPOINT_HOST]")
+		scheme, seconds, endpointHost, allowPrivateHost, err := parseProbeArgs(args[1:])
+		if err != nil {
+			return err
 		}
-		seconds, err := strconv.Atoi(args[2])
-		if err != nil || seconds < 1 || seconds > 120 {
-			return errors.New("invalid timeout")
-		}
-		endpointHost := "127.0.0.1"
-		if len(args) == 4 && strings.TrimSpace(args[3]) != "" {
-			endpointHost = strings.TrimSpace(args[3])
-		}
-		return probe(args[1], time.Duration(seconds)*time.Second, endpointHost)
+		return probe(scheme, time.Duration(seconds)*time.Second, endpointHost, allowPrivateHost)
 	case "ports":
 		if len(args) != 2 {
 			return errors.New("ports CONFIG")
@@ -173,12 +171,121 @@ func checkPorts(cfg config.Config) error {
 	return nil
 }
 
-func probe(scheme string, timeout time.Duration, endpointHost string) error {
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+func parseProbeArgs(args []string) (scheme string, seconds int, endpointHost string, allowPrivateHost bool, err error) {
+	positional := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "--allow-private-host" {
+			allowPrivateHost = true
+			continue
+		}
+		positional = append(positional, arg)
+	}
+	if len(positional) != 2 && len(positional) != 3 {
+		return "", 0, "", false, errors.New("probe http|https [--allow-private-host] SECONDS [ENDPOINT_HOST]")
+	}
+	scheme = positional[0]
+	seconds, err = strconv.Atoi(positional[1])
+	if err != nil || seconds < 1 || seconds > 120 {
+		return "", 0, "", false, errors.New("invalid timeout")
+	}
+	endpointHost = "127.0.0.1"
+	if len(positional) == 3 && strings.TrimSpace(positional[2]) != "" {
+		endpointHost = strings.TrimSpace(positional[2])
+	}
+	return scheme, seconds, endpointHost, allowPrivateHost, nil
+}
+
+// classifyPublicHost reports whether host is a globally routable public IP or
+// DNS hostname suitable for external clients' TLS validation.
+func classifyPublicHost(rawHost string) (bool, string) {
+	host := strings.TrimSpace(strings.Trim(rawHost, "[]"))
+	host = strings.TrimSuffix(host, ".")
+	if host == "" {
+		return false, "empty host"
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		switch {
+		case addr.IsUnspecified():
+			return false, "unspecified address"
+		case addr.IsLoopback():
+			return false, "loopback address"
+		case addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast():
+			return false, "link-local address"
+		case addr.IsMulticast():
+			return false, "multicast address"
+		case addr.IsPrivate():
+			return false, "private RFC1918/ULA address"
+		case addr.Is4() && cgnatPrefix.Contains(addr):
+			return false, "carrier-grade NAT (100.64.0.0/10) address"
+		case addr.Is4():
+			octets := addr.As4()
+			if octets[0] == 0 || octets[0] >= 240 {
+				return false, "reserved IPv4 address"
+			}
+		}
+		if !addr.IsGlobalUnicast() {
+			return false, "non-global address"
+		}
+		return true, ""
+	}
+	lower := strings.ToLower(host)
+	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") {
+		return false, "localhost hostname"
+	}
+	if strings.HasSuffix(lower, ".local") {
+		return false, "mDNS .local hostname"
+	}
+	return true, ""
+}
+
+func checkPublicHost(rawHost string) error {
+	if ok, reason := classifyPublicHost(rawHost); !ok {
+		return fmt.Errorf("public host %q is non-global (%s); external clients cannot validate TLS against it — specify --host <PUBLIC_IP_OR_DOMAIN>", strings.TrimSpace(rawHost), reason)
+	}
+	return nil
+}
+
+func verifyTLSResponseCert(state *tls.ConnectionState, expectedHost string) error {
+	if state == nil || len(state.PeerCertificates) == 0 {
+		return errors.New("TLS handshake did not present a server certificate")
+	}
+	host := strings.TrimSuffix(strings.TrimSpace(strings.Trim(expectedHost, "[]")), ".")
+	if host == "" {
+		return errors.New("expected TLS host is empty")
+	}
+	leaf := state.PeerCertificates[0]
+	if err := leaf.VerifyHostname(host); err != nil {
+		return fmt.Errorf("TLS certificate SAN mismatch for %q: %w", host, err)
+	}
+	if wantIP, err := netip.ParseAddr(host); err == nil {
+		wantIP = wantIP.Unmap()
+		for _, rawIP := range leaf.IPAddresses {
+			if gotIP, ok := netip.AddrFromSlice(rawIP); ok && gotIP.Unmap() == wantIP {
+				return nil
+			}
+		}
+		return fmt.Errorf("TLS certificate IP SANs %v do not include %s", leaf.IPAddresses, wantIP)
+	}
+	if len(leaf.DNSNames) == 0 {
+		return fmt.Errorf("TLS certificate has no DNS SAN entries for %q", host)
+	}
+	return nil
+}
+
+func probe(scheme string, timeout time.Duration, endpointHost string, allowPrivateHost bool) error {
 	url := "http://127.0.0.1:8080/health"
 	port := "8080"
 	if scheme == "https" {
 		if strings.TrimSpace(endpointHost) == "" {
 			endpointHost = "127.0.0.1"
+		}
+		if !allowPrivateHost {
+			if err := checkPublicHost(endpointHost); err != nil {
+				return err
+			}
 		}
 		url, port = fmt.Sprintf("https://%s/health", net.JoinHostPort(endpointHost, "8443")), "8443"
 	} else if scheme != "http" {
@@ -186,6 +293,10 @@ func probe(scheme string, timeout time.Duration, endpointHost string) error {
 	}
 	var tlsCfg *tls.Config
 	if scheme == "https" {
+		tlsCfg = &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			ServerName: strings.Trim(strings.TrimSpace(endpointHost), "[]"),
+		}
 		const caddyRootCAPath = "/var/lib/tlan-caddy/.local/share/caddy/pki/authorities/local/root.crt"
 		if pemData, readErr := os.ReadFile(caddyRootCAPath); readErr == nil && len(pemData) > 0 {
 			pool, poolErr := x509.SystemCertPool()
@@ -193,7 +304,7 @@ func probe(scheme string, timeout time.Duration, endpointHost string) error {
 				pool = x509.NewCertPool()
 			}
 			if pool.AppendCertsFromPEM(pemData) {
-				tlsCfg = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+				tlsCfg.RootCAs = pool
 			}
 		}
 	}
@@ -216,30 +327,52 @@ func probe(scheme string, timeout time.Duration, endpointHost string) error {
 	}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return probeLoop(scheme, timeout, client, url, endpointHost)
+}
+
+func probeLoop(scheme string, timeout time.Duration, client *http.Client, url, endpointHost string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	var last error
 	for {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		resp, err := client.Do(req)
-		if err == nil {
-			var body struct {
-				Status string `json:"status"`
-			}
-			err = json.NewDecoder(http.MaxBytesReader(nil, resp.Body, 4096)).Decode(&body)
-			_ = resp.Body.Close()
-			if err == nil && resp.StatusCode == 200 && body.Status == "ok" {
-				return nil
-			}
-			err = fmt.Errorf("unexpected health response: HTTP %d", resp.StatusCode)
+		if err := probeOnce(ctx, client, scheme, url, endpointHost); err == nil {
+			return nil
+		} else {
+			last = err
 		}
-		last = err
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("%s readiness failed: %w", scheme, last)
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+func probeOnce(ctx context.Context, client *http.Client, scheme, url, endpointHost string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if scheme == "https" {
+		if err := verifyTLSResponseCert(resp.TLS, endpointHost); err != nil {
+			return err
+		}
+	}
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(nil, resp.Body, 4096)).Decode(&body); err != nil {
+		return fmt.Errorf("unexpected health response: HTTP %d: %w", resp.StatusCode, err)
+	}
+	if resp.StatusCode != 200 || body.Status != "ok" {
+		return fmt.Errorf("unexpected health response: HTTP %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func localInterfaceAddrs() []netip.Addr {
