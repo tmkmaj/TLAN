@@ -13,10 +13,14 @@ import (
 
 	"github.com/lxn/walk"
 	"github.com/lxn/win"
+	"github.com/private-radminlan/lanmesh/core"
 	"github.com/private-radminlan/lanmesh/internal/clientapi"
 	"github.com/private-radminlan/lanmesh/internal/clientidentity"
 	"github.com/private-radminlan/lanmesh/internal/clientui"
+	"github.com/private-radminlan/lanmesh/internal/filetransfer"
 	frpctl "github.com/private-radminlan/lanmesh/internal/frp"
+	"github.com/private-radminlan/lanmesh/internal/remotedesktop"
+	"github.com/private-radminlan/lanmesh/internal/updater"
 )
 
 // This internal smoke mode constructs the real controls and exercises native
@@ -65,13 +69,13 @@ func checkDesktopUI() error {
 		if got != visible {
 			return fmt.Errorf("workspace shell visibility = %v, want %v", got, visible)
 		}
-		if a.railPower == nil || a.railFRP == nil || a.railMore == nil || a.railMore.Text() != "设置" || a.railAdmin.Text() != "管理面板" || a.serverChart == nil || a.serverAvgLabel == nil || a.peerCopyHint == nil || a.admin == nil || a.admin.table == nil || a.admin.refresh == nil || a.admin.rename == nil || a.admin.ban == nil || a.admin.portRange == nil || a.admin.serverDisplayBtn == nil || a.admin.networkNameBtn == nil || a.toggleButton == nil || a.membersButton == nil || a.connectedArea == nil || a.frpPage == nil || a.frpRules == nil || a.frpToggleButton == nil || a.frpLogsButton == nil || a.frpQuickAddButton == nil {
+		if a.railPower == nil || a.railFRP == nil || a.railPlugins == nil || a.railMore == nil || a.railMore.Text() != "设置" || a.railAdmin.Text() != "管理面板" || a.serverChart == nil || a.serverAvgLabel == nil || a.peerCopyHint == nil || a.pluginsUI == nil || a.pluginsPage == nil || a.admin == nil || a.admin.table == nil || a.admin.refresh == nil || a.admin.rename == nil || a.admin.ban == nil || a.admin.portRange == nil || a.admin.serverDisplayBtn == nil || a.admin.networkNameBtn == nil || a.admin.channelPluginsBtn == nil || a.admin.clientReleaseBtn == nil || a.toggleButton == nil || a.membersButton == nil || a.connectedArea == nil || a.frpPage == nil || a.frpRules == nil || a.frpToggleButton == nil || a.frpLogsButton == nil || a.frpQuickAddButton == nil {
 			return fmt.Errorf("redesigned navigation or action controls were not initialized")
 		}
 		return nil
 	}
 	assertPage := func(want int) error {
-		for i, page := range []*walk.Composite{a.joinPage, a.powerPage, a.frpPage, a.admin.page} {
+		for i, page := range []*walk.Composite{a.joinPage, a.powerPage, a.frpPage, a.pluginsPage, a.admin.page} {
 			// IsWindowVisible also considers the hidden root window, so check
 			// each page's own native visibility flag instead.
 			visible := win.GetWindowLong(page.Handle(), win.GWL_STYLE)&win.WS_VISIBLE != 0
@@ -256,38 +260,189 @@ func checkDesktopUI() error {
 	if a.frpRules.CurrentIndex() != -1 {
 		a.frpRules.SetCurrentIndex(-1)
 	}
-	assertCenteredNav := func(withAdmin bool) error {
+	computeLayoutBounds := func(root walk.Container, clientSize walk.Size) map[win.HWND]walk.Rectangle {
+		out := make(map[win.HWND]walk.Rectangle)
+		cli := walk.CreateLayoutItemsForContainer(root)
+		if cli == nil {
+			return out
+		}
+		var run func(item walk.ContainerLayoutItem, origin walk.Point, size walk.Size)
+		run = func(item walk.ContainerLayoutItem, origin walk.Point, size walk.Size) {
+			item.Geometry().ClientSize = size
+			for _, res := range item.PerformLayout() {
+				abs := walk.Rectangle{
+					X:      origin.X + res.Bounds.X,
+					Y:      origin.Y + res.Bounds.Y,
+					Width:  res.Bounds.Width,
+					Height: res.Bounds.Height,
+				}
+				if h := res.Item.Handle(); h != 0 {
+					out[h] = abs
+				}
+				if child, ok := res.Item.(walk.ContainerLayoutItem); ok {
+					run(child, walk.Point{X: abs.X, Y: abs.Y}, abs.Size())
+				}
+			}
+		}
+		run(cli, walk.Point{}, clientSize)
+		return out
+	}
+	assertCenteredNav := func(withPlugins, withAdmin bool) error {
 		a.requestCleanRelayout()
 		parent := a.railPower.Parent()
 		if parent == nil {
 			return fmt.Errorf("nav parent container missing")
 		}
-		pw := parent.ClientBoundsPixels().Width
+		layout := computeLayoutBounds(a.window, a.window.ClientBoundsPixels().Size())
+		pb := layout[parent.Handle()]
+		pw := pb.Width
 		lastBtn := a.railFRP
 		if withAdmin {
 			lastBtn = a.railAdmin
+		} else if withPlugins {
+			lastBtn = a.railPlugins
 		}
-		lb := a.railPower.BoundsPixels()
-		rb := lastBtn.BoundsPixels()
-		leftGap := lb.X
-		rightGap := pw - (rb.X + rb.Width)
+		lb := layout[a.railPower.Handle()]
+		rb := layout[lastBtn.Handle()]
+		leftGap := lb.X - pb.X
+		rightGap := (pb.X + pb.Width) - (rb.X + rb.Width)
 		diff := leftGap - rightGap
 		if diff < 0 {
 			diff = -diff
 		}
 		if pw > 0 && diff > 8 {
-			return fmt.Errorf("navigation is not centered (withAdmin=%v): leftGap=%d rightGap=%d parentW=%d", withAdmin, leftGap, rightGap, pw)
+			return fmt.Errorf("navigation is not centered (withPlugins=%v withAdmin=%v): leftGap=%d rightGap=%d parentW=%d", withPlugins, withAdmin, leftGap, rightGap, pw)
 		}
 		return nil
 	}
-	if err := assertCenteredNav(false); err != nil {
+	// Verify v1.4.1 hide-plugin-menu compatibility: empty DefaultPlugins + HidePluginMenu hides a.railPlugins and preserves centered 1.4.1 nav.
+	a.applyChannelPluginPolicy(core.ChannelPluginConfig{HidePluginMenu: true})
+	if widgetOwnVisible(a.railPlugins) {
+		return fmt.Errorf("HidePluginMenu=true with empty defaults must hide railPlugins")
+	}
+	if err := assertCenteredNav(false, false); err != nil {
 		return err
 	}
+	// Verify non-empty DefaultPlugins forces railPlugins visible even if HidePluginMenu was set.
+	a.applyChannelPluginPolicy(core.ChannelPluginConfig{DefaultPlugins: []string{core.PluginIDFileTransfer}, HidePluginMenu: true})
+	if !widgetOwnVisible(a.railPlugins) || a.channelPlugins.HidePluginMenu {
+		return fmt.Errorf("non-empty DefaultPlugins must reveal railPlugins and normalize HidePluginMenu=false")
+	}
+	if err := assertCenteredNav(true, false); err != nil {
+		return err
+	}
+	// Verify switching to pagePlugins and then enabling HidePluginMenu returns cleanly to pagePower.
+	a.showPage(pagePlugins)
+	if err := assertPage(pagePlugins); err != nil {
+		return err
+	}
+	a.applyChannelPluginPolicy(core.ChannelPluginConfig{HidePluginMenu: true})
+	if widgetOwnVisible(a.railPlugins) {
+		return fmt.Errorf("railPlugins stayed visible after enabling HidePluginMenu")
+	}
+	if err := assertPage(pagePower); err != nil {
+		return fmt.Errorf("hiding plugin menu did not return from pagePlugins to pagePower: %w", err)
+	}
+	// Re-enable plugin menu (HidePluginMenu=false with empty defaults) and verify Plugin Center + File Transfer controls render without clipping.
+	a.applyChannelPluginPolicy(core.ChannelPluginConfig{HidePluginMenu: false})
+	if !widgetOwnVisible(a.railPlugins) {
+		return fmt.Errorf("HidePluginMenu=false must show railPlugins")
+	}
+	a.members = []clientapi.Device{
+		{ID: "dev-ui-smoke", Name: "UI Check", VirtualIP: "10.77.0.2", Online: true, InstalledPlugins: []string{core.PluginIDFileTransfer, core.PluginIDRemoteDesktop}},
+		{ID: "dev-alice", Name: "DESKTOP-ALICE", VirtualIP: "10.77.0.3", Online: true, InstalledPlugins: []string{core.PluginIDFileTransfer, core.PluginIDRemoteDesktop}},
+		{ID: "dev-bob", Name: "LAPTOP-BOB", VirtualIP: "10.77.0.4", Online: true},
+		{ID: "dev-offline", Name: "STUDIO-OFFLINE", VirtualIP: "10.77.0.5", Online: false},
+	}
+	a.pluginsUI.previewPopulatePlugins(previewPluginCatalogFixture(), core.ChannelPluginConfig{DefaultPlugins: []string{core.PluginIDFileTransfer, core.PluginIDRemoteDesktop}}, true)
+	a.pluginsUI.previewListenAddr = "10.77.0.2:19420"
+	a.pluginsUI.previewRDListenAddr = "10.77.0.2:19430"
+	a.pluginsUI.ftSnapshots = previewTransferSnapshotsFixture()
+	a.pluginsUI.rdSnapshots = previewRDSnapshotsFixture()
+	a.showPage(pagePlugins)
+	a.pluginsUI.setSubTab(pluginsSubCenter)
+	pluginsCenterLayout := computeLayoutBounds(a.window, a.window.ClientBoundsPixels().Size())
+	catBounds := pluginsCenterLayout[a.pluginsUI.catalogTable.Handle()]
+	if len(a.pluginsUI.rows) < 2 || catBounds.Height < a.window.IntFrom96DPI(160) || catBounds.Width < a.window.IntFrom96DPI(700) {
+		return fmt.Errorf("plugin center catalog did not render cleanly: rows=%d bounds=%+v", len(a.pluginsUI.rows), catBounds)
+	}
+	a.pluginsUI.setSubTab(pluginsSubTransfer)
+	ftLayout := computeLayoutBounds(a.window, a.window.ClientBoundsPixels().Size())
+	ftTableBounds := ftLayout[a.pluginsUI.ftTable.Handle()]
+	if !widgetOwnVisible(a.pluginsUI.ftWorkspace) || ftTableBounds.Height < a.window.IntFrom96DPI(120) || ftTableBounds.Width < a.window.IntFrom96DPI(700) {
+		return fmt.Errorf("file transfer workspace did not render cleanly: visible=%v table=%+v", widgetOwnVisible(a.pluginsUI.ftWorkspace), ftTableBounds)
+	}
+	// Verify File Transfer top cards do not stretch vertically on tall window (1020x960dp).
+	tallFTLayout := computeLayoutBounds(a.window, walk.Size{Width: a.window.ClientBoundsPixels().Width, Height: a.window.IntFrom96DPI(920)})
+	if a.pluginsUI.ftWorkspace.Children().Len() >= 1 {
+		if topB := tallFTLayout[a.pluginsUI.ftWorkspace.Children().At(0).Handle()]; topB.Height > a.window.IntFrom96DPI(196) {
+			return fmt.Errorf("file transfer top row stretched vertically on tall resize: height=%d", topB.Height)
+		}
+	}
+	// Verify Remote Desktop sub-tab renders cleanly and top cards stay compact on tall resize.
+	a.pluginsUI.setSubTab(pluginsSubRemoteDesktop)
+	rdLayout := computeLayoutBounds(a.window, a.window.ClientBoundsPixels().Size())
+	rdTableBounds := rdLayout[a.pluginsUI.rdTable.Handle()]
+	if !widgetOwnVisible(a.pluginsUI.rdWorkspace) || rdTableBounds.Height < a.window.IntFrom96DPI(110) || rdTableBounds.Width < a.window.IntFrom96DPI(700) {
+		return fmt.Errorf("remote desktop workspace did not render cleanly: visible=%v table=%+v", widgetOwnVisible(a.pluginsUI.rdWorkspace), rdTableBounds)
+	}
+	tallRDLayout := computeLayoutBounds(a.window, walk.Size{Width: a.window.ClientBoundsPixels().Width, Height: a.window.IntFrom96DPI(920)})
+	if a.pluginsUI.rdWorkspace.Children().Len() >= 1 {
+		if topB := tallRDLayout[a.pluginsUI.rdWorkspace.Children().At(0).Handle()]; topB.Height > a.window.IntFrom96DPI(212) {
+			return fmt.Errorf("remote desktop top row stretched vertically on tall resize: height=%d", topB.Height)
+		}
+	}
+	// Verify incoming Remote Desktop consent dialog builds cleanly.
+	rdConsentDlg, _, rdConsentErr := a.buildIncomingRDRequestDialog(a.window, remotedesktop.IncomingRequest{
+		SessionID:      "rd-smoke-1",
+		SenderDeviceID: "dev-alice",
+		SenderName:     "DESKTOP-ALICE",
+		SenderIP:       "10.77.0.3",
+		Quality:        remotedesktop.Quality1080p,
+		FPS:            remotedesktop.FPSMax,
+	})
+	if rdConsentErr != nil {
+		return fmt.Errorf("buildIncomingRDRequestDialog: %w", rdConsentErr)
+	}
+	rdConsentDlg.Dispose()
+	// Verify searchable Auto-Accept Member Picker filters all channel members (online + offline, excluding self).
+	pickerView, pickerErr := a.pluginsUI.buildPeerPickerDialog(a.window, "选择自动同意成员", "测试", a.pluginsUI.channelMembersExcludingSelf(), []string{"dev-alice"}, false)
+	if pickerErr != nil {
+		return fmt.Errorf("buildPeerPickerDialog: %w", pickerErr)
+	}
+	if pickerView.model.RowCount() != 3 {
+		pickerView.dlg.Dispose()
+		return fmt.Errorf("auto-accept picker row count = %d, want 3 (all channel members excl. self)", pickerView.model.RowCount())
+	}
+	pickerView.model.applyFilter("10.77.0.5")
+	if pickerView.model.RowCount() != 1 || pickerView.model.filtered[0].ID != "dev-offline" {
+		pickerView.dlg.Dispose()
+		return fmt.Errorf("auto-accept picker search filter failed: count=%d", pickerView.model.RowCount())
+	}
+	pickerLayout := computeLayoutBounds(pickerView.dlg, walk.Size{Width: pickerView.dlg.IntFrom96DPI(574), Height: pickerView.dlg.IntFrom96DPI(480)})
+	if ptb := pickerLayout[pickerView.table.Handle()]; ptb.Height < pickerView.dlg.IntFrom96DPI(180) {
+		pickerView.dlg.Dispose()
+		return fmt.Errorf("auto-accept picker table collapsed: %+v", ptb)
+	}
+	pickerView.dlg.Dispose()
+	// Verify Client Auto-Update modal builds and lays out cleanly.
+	updView, updErr := a.buildUpdateDialog(a.window, a.api, previewUpdateResultFixture())
+	if updErr != nil {
+		return fmt.Errorf("buildUpdateDialog: %w", updErr)
+	}
+	updLayout := computeLayoutBounds(updView.dlg, walk.Size{Width: updView.dlg.IntFrom96DPI(544), Height: updView.dlg.IntFrom96DPI(390)})
+	if nb := updLayout[updView.notesEdit.Handle()]; nb.Height < updView.dlg.IntFrom96DPI(80) {
+		updView.dlg.Dispose()
+		return fmt.Errorf("update dialog notes box collapsed: %+v", nb)
+	}
+	updView.dlg.Dispose()
+
+	a.showPage(pageFRP)
 	a.setAdminMode(true, "test-admin-token")
 	if !a.railAdmin.Visible() || a.adminAPI == nil {
 		return fmt.Errorf("admin mode did not reveal the management panel entry")
 	}
-	if err := assertCenteredNav(true); err != nil {
+	if err := assertCenteredNav(true, true); err != nil {
 		return err
 	}
 	a.admin.busy = true
@@ -401,10 +556,97 @@ func checkDesktopUI() error {
 	if err := assertPage(pagePower); err != nil {
 		return err
 	}
-	a.showNotice(clientui.Feedback{Title: "测试通知", Message: "验证底部通知展开与收起后的干净重排"})
+	a.showNotice(clientui.Feedback{
+		Title:   "无法验证服务器证书",
+		Message: "检测到当前服务器返回的 TLS 证书与地址 203.0.113.10:8443 不匹配，请核对证书 SAN 配置与本机时间同步状态后重试。",
+		Detail:  "x509: certificate is valid for 198.51.100.25, not 203.0.113.10",
+	})
 	if !a.notice.Visible() {
 		return fmt.Errorf("notice banner did not become visible")
 	}
+	mainLayout := computeLayoutBounds(a.window, a.window.ClientBoundsPixels().Size())
+	nb := mainLayout[a.notice.Handle()]
+	nmb := mainLayout[a.noticeMessage.Handle()]
+	nbb := mainLayout[a.noticeBadge.Handle()]
+	if nb.Height <= 0 || nmb.Height < 18 || nmb.Width < a.window.IntFrom96DPI(400) {
+		return fmt.Errorf("wrapped notice layout invalid: notice=%+v msg=%+v", nb, nmb)
+	}
+	if nb.Height > a.window.IntFrom96DPI(130) {
+		return fmt.Errorf("notice banner expanded excessively: height=%d", nb.Height)
+	}
+	if gap := nmb.X - (nbb.X + nbb.Width); gap < 0 || gap > a.window.IntFrom96DPI(24) {
+		return fmt.Errorf("notice icon-to-text gap abnormal: badge=%+v msg=%+v gap=%d", nbb, nmb, gap)
+	}
+	// Verify redesigned modal error dialog in both Light and Dark themes with long realistic text.
+	verifyErrorDialog := func(theme, lang string, withDetail bool) error {
+		setActiveLanguage(lang)
+		a.applyAppearance(theme)
+		longTitle, longMsg, longDetail := previewErrorFixture(lang)
+		if !withDetail {
+			longDetail = ""
+		}
+		view, err := a.buildErrorDialog(a.window, alertError, longTitle, longMsg, longDetail)
+		if err != nil {
+			return fmt.Errorf("buildErrorDialog(%s/%s): %w", theme, lang, err)
+		}
+		defer view.dlg.Dispose()
+		applyNativeControlThemeTree(view.dlg)
+		if view.titleBlock == nil || view.msgBlock == nil || view.badge == nil {
+			return fmt.Errorf("error dialog(%s/%s) wrapped text or badge missing", theme, lang)
+		}
+		dpi := view.dlg.DPI()
+		clientSz := view.dlg.ClientBoundsPixels().Size()
+		if clientSz.Width < walk.IntFrom96DPI(400, dpi) {
+			clientSz = walk.Size{Width: walk.IntFrom96DPI(574, dpi), Height: walk.IntFrom96DPI(460, dpi)}
+		}
+		bounds := computeLayoutBounds(view.dlg, clientSz)
+		bb := bounds[view.badge.Handle()]
+		tb := bounds[view.titleBlock.Handle()]
+		mb := bounds[view.msgBlock.Handle()]
+		wantTitleH := view.titleBlock.MeasureHeightPixels(tb.Width, dpi)
+		wantMsgH := view.msgBlock.MeasureHeightPixels(mb.Width, dpi)
+		if tb.Width < walk.IntFrom96DPI(320, dpi) || tb.Height < wantTitleH {
+			return fmt.Errorf("error dialog(%s/%s) title clipped or narrow: bounds=%+v wantH>=%d", theme, lang, tb, wantTitleH)
+		}
+		if mb.Width < walk.IntFrom96DPI(320, dpi) || mb.Height < wantMsgH {
+			return fmt.Errorf("error dialog(%s/%s) message clipped or narrow: bounds=%+v wantH>=%d", theme, lang, mb, wantMsgH)
+		}
+		if gap := tb.X - (bb.X + bb.Width); gap < walk.IntFrom96DPI(8, dpi) || gap > walk.IntFrom96DPI(24, dpi) {
+			return fmt.Errorf("error dialog(%s/%s) badge-to-title gap abnormal: badge=%+v title=%+v gap=%d", theme, lang, bb, tb, gap)
+		}
+		if withDetail {
+			if view.detailEdit == nil || !strings.Contains(view.detailEdit.Text(), "\r\n") {
+				return fmt.Errorf("error dialog(%s/%s) detail box missing CRLF normalized text", theme, lang)
+			}
+			db := bounds[view.detailEdit.Handle()]
+			if db.Height < walk.IntFrom96DPI(80, dpi) {
+				return fmt.Errorf("error dialog(%s/%s) detail box collapsed: bounds=%+v", theme, lang, db)
+			}
+		}
+		if view.copyBtn == nil || view.okBtn == nil {
+			return fmt.Errorf("error dialog(%s/%s) footer buttons missing", theme, lang)
+		}
+		cb := bounds[view.copyBtn.Handle()]
+		ob := bounds[view.okBtn.Handle()]
+		if cb.Height != ob.Height || cb.Y != ob.Y || cb.X+cb.Width >= ob.X || ob.X+ob.Width > clientSz.Width {
+			return fmt.Errorf("error dialog(%s/%s) footer button layout misaligned: copy=%+v ok=%+v client=%+v", theme, lang, cb, ob, clientSz)
+		}
+		return nil
+	}
+	if err := verifyErrorDialog(appearanceLight, langZH, true); err != nil {
+		return err
+	}
+	if err := verifyErrorDialog(appearanceDark, langZH, true); err != nil {
+		return err
+	}
+	if err := verifyErrorDialog(appearanceDark, langEN, true); err != nil {
+		return err
+	}
+	if err := verifyErrorDialog(appearanceLight, langZH, false); err != nil {
+		return err
+	}
+	setActiveLanguage(langZH)
+	a.applyAppearance(appearanceLight)
 	a.dismissNotice()
 	if a.notice.Visible() {
 		return fmt.Errorf("notice banner did not collapse on dismiss")
@@ -468,7 +710,7 @@ func checkDesktopUI() error {
 		}
 		a.serverProbe.Reset()
 	}
-	for _, kind := range []string{"power", "frp", "admin", "diag", "settings", "info", "network", "more"} {
+	for _, kind := range []string{"power", "frp", "plugins", "admin", "diag", "settings", "info", "network", "more"} {
 		c.navIcon(win.RECT{Right: 42, Bottom: 42}, kind, uiBlue)
 	}
 	for state := 0; state <= 2; state++ {
@@ -531,6 +773,14 @@ func runUIPreview(mode string) {
 	a.networkTitle.SetText(netName)
 	a.badge.SetText(tr("● 本机在线", "● Online"))
 	a.badge.SetTextColor(uiSuccess)
+	a.members = []clientapi.Device{
+		{ID: "dev-ui-preview", Name: "TLAN-PC", VirtualIP: "10.77.0.2", Online: true, InstalledPlugins: []string{core.PluginIDFileTransfer}},
+		{ID: "dev-alice", Name: "DESKTOP-ALICE", VirtualIP: "10.77.0.3", Online: true, InstalledPlugins: []string{core.PluginIDFileTransfer}},
+		{ID: "dev-bob", Name: "LAPTOP-BOB", VirtualIP: "10.77.0.4", Online: true},
+		{ID: "dev-table", Name: "TABLE-PC", VirtualIP: "10.77.0.5", Online: false, InstalledPlugins: []string{core.PluginIDFileTransfer}},
+		{ID: "dev-studio", Name: "WORKSTATION-PRO", VirtualIP: "10.77.0.6", Online: false},
+	}
+	a.peerDevices = append([]clientapi.Device(nil), a.members...)
 	a.peerModel.setRows([][]string{
 		{"TLAN-PC " + tr("（本机）", "(This PC)"), "10.77.0.2", tr("在线", "Online"), tr("本机", "Local"), "—"},
 		{"DESKTOP-ALICE", "10.77.0.3", tr("在线", "Online"), tr("直连", "Direct"), "12 ms"},
@@ -606,6 +856,58 @@ func runUIPreview(mode string) {
 				})
 			}()
 		}
+	} else if mode == "plugins" || mode == "filetransfer" || mode == "autoaccept" || mode == "remotedesktop" || mode == "rdviewer" {
+		a.setAdminMode(true, "test-admin-token")
+		a.pluginsUI.previewListenAddr = "10.77.0.2:19420"
+		a.pluginsUI.previewRDListenAddr = "10.77.0.2:19430"
+		a.pluginsUI.previewSaveDir = `C:\Users\TLAN\Downloads\TLAN`
+		a.pluginsUI.previewAutoAccept = true
+		a.pluginsUI.previewAutoIDs = []string{"dev-alice", "dev-table"}
+		a.pluginsUI.previewRDAutoAccept = true
+		a.pluginsUI.previewRDAutoIDs = []string{"dev-alice"}
+		a.pluginsUI.selectedFiles = []string{`C:\Users\TLAN\Desktop\build-v1.5.0-beta-2.zip`, `C:\Users\TLAN\Desktop\release-notes.md`}
+		a.pluginsUI.selectedPeerIDs = []string{"dev-alice", "dev-bob"}
+		a.pluginsUI.selectedRDTargetIDs = []string{"dev-alice", "dev-table"}
+		a.pluginsUI.ftSnapshots = previewTransferSnapshotsFixture()
+		a.pluginsUI.rdSnapshots = previewRDSnapshotsFixture()
+		ftInstalled := mode != "plugins"
+		a.pluginsUI.previewPopulatePlugins(
+			previewPluginCatalogFixture(),
+			core.ChannelPluginConfig{DefaultPlugins: []string{core.PluginIDFileTransfer, core.PluginIDRemoteDesktop}},
+			ftInstalled,
+		)
+		a.showPage(pagePlugins)
+		switch mode {
+		case "plugins":
+			a.pluginsUI.setSubTab(pluginsSubCenter)
+		case "remotedesktop", "rdviewer":
+			a.pluginsUI.setSubTab(pluginsSubRemoteDesktop)
+		default:
+			a.pluginsUI.setSubTab(pluginsSubTransfer)
+		}
+		if mode == "autoaccept" {
+			go func() {
+				time.Sleep(400 * time.Millisecond)
+				a.window.Synchronize(func() {
+					a.pluginsUI.showAutoAcceptPickerDialog()
+				})
+			}()
+		} else if mode == "rdviewer" {
+			a.rdViewer = newRDViewerManager(nil)
+			go func() {
+				time.Sleep(350 * time.Millisecond)
+				a.rdViewer.openPreviewMultiTabViewer(true)
+			}()
+		}
+	} else if mode == "update" {
+		a.showPage(pagePower)
+		a.connectedArea.SetVisible(true)
+		go func() {
+			time.Sleep(400 * time.Millisecond)
+			a.window.Synchronize(func() {
+				a.showUpdateDialog(a.api, previewUpdateResultFixture())
+			})
+		}()
 	} else if mode == "admin" {
 		a.setAdminMode(true, "test-admin-token")
 		a.admin.busy = true
@@ -649,10 +951,16 @@ func runUIPreview(mode string) {
 		a.connectedArea.SetVisible(true)
 	}
 	if mode == "error" {
+		previewTitle, previewMsg, previewDetail := previewErrorFixture(currentLang())
+		a.showNotice(clientui.Feedback{
+			Title:   previewTitle,
+			Message: previewMsg,
+			Detail:  previewDetail,
+		})
 		go func() {
 			time.Sleep(400 * time.Millisecond)
 			a.window.Synchronize(func() {
-				a.showTextDialog("连接诊断", "无法建立加密连接，请检查网络后重试。", "测试详情：这是一条不会上传的本地预览信息。")
+				a.showAlertDialog(a.window, alertError, previewTitle, previewMsg, previewDetail)
 			})
 		}()
 	}
@@ -692,4 +1000,192 @@ func runUIPreview(mode string) {
 		}()
 	}
 	a.window.Run()
+}
+
+func previewErrorFixture(lang string) (string, string, string) {
+	detail := strings.Join([]string{
+		"action: connect virtual lan",
+		"server: https://203.0.113.10:8443/api/v1/networks/net-prod-01/session",
+		"client_version: " + appVersion + " (windows/amd64)",
+		`error: Post "https://203.0.113.10:8443/api/v1/networks/net-prod-01/session": tls: failed to verify certificate: x509: certificate is valid for 198.51.100.25, tlan-internal.example.net, not 203.0.113.10`,
+		"",
+		"diagnostics:",
+		"  - control_health: fail (TLS handshake aborted after 42 ms)",
+		"  - system_clock: 2026-11-30T09:24:30Z",
+		`  - wintun_driver: ready (C:\Program Files\TLAN\wintun.dll)`,
+		"  - local_route: default via 192.168.1.1 dev Ethernet0 metric 25",
+		"  - remediation: ensure the server certificate includes IP SAN 203.0.113.10 or switch to tlan-internal.example.net",
+	}, "\n")
+	switch lang {
+	case langEN:
+		return "TLS Certificate Verification Failed — Connection Aborted",
+			"The TLS certificate presented by 203.0.113.10:8443 does not match the server address, or your system clock is skewed. To protect private LAN traffic, TLAN aborted the connection instead of skipping verification. Verify the certificate SAN entries and local system time, or contact your administrator.",
+			detail
+	case langRU:
+		return "Ошибка проверки TLS-сертификата — соединение прервано",
+			"TLS-сертификат, возвращенный сервером 203.0.113.10:8443, не соответствует адресу сервера или системные часы сбиты. Для защиты частной сети клиент прервал подключение. Проверьте SAN в сертификате и системное время или обратитесь к администратору.",
+			detail
+	default:
+		return "无法验证服务器证书，加密连接已中止",
+			"检测到当前服务器返回的 TLS 证书与地址 203.0.113.10:8443 不匹配，或本机系统日期与时间存在较大偏差。为保障私有局域网通信安全，客户端已自动阻止此次连接，不会跳过证书校验。请核对服务器证书中的 SAN 域名 / IP、检查本机时间同步状态，或联系服务器管理员重新签发证书后重试。",
+			detail
+	}
+}
+
+func previewPluginCatalogFixture() []core.PluginManifest {
+	return []core.PluginManifest{
+		core.BuiltinFileTransferManifest(),
+		core.BuiltinRemoteDesktopManifest(),
+		{
+			ID:             "hello-plugin",
+			Name:           "Hello Plugin",
+			NameZH:         "示例插件（第三方）",
+			Version:        "1.0.0",
+			APIVersion:     core.PluginAPIVersion,
+			Description:    "Minimal third-party out-of-process JSON-RPC 2.0 plugin example.",
+			DescriptionZH:  "演示进程外 JSON-RPC 2.0 协议的第三方自定义插件示例。",
+			Author:         "TLAN Community",
+			Runtime:        core.PluginRuntimeExternal,
+			Entrypoint:     "hello-plugin.exe",
+			Sandbox:        core.PluginSandboxRestricted,
+			Platform:       core.ReleasePlatformWindowsAMD64,
+			MutualRequired: false,
+			DownloadURL:    core.PluginDownloadPath("hello-plugin"),
+			SHA256:         strings.Repeat("a", 64),
+			Size:           3 * 1024 * 1024,
+		},
+	}
+}
+
+func previewRDSnapshotsFixture() []remotedesktop.SessionSnapshot {
+	now := time.Now().UTC()
+	return []remotedesktop.SessionSnapshot{
+		{
+			SessionID: "rd-preview-1",
+			Direction: remotedesktop.DirectionOutgoing,
+			PeerID:    "dev-alice",
+			PeerName:  "DESKTOP-ALICE",
+			PeerIP:    "10.77.0.3",
+			State:     remotedesktop.StateConnected,
+			Stats: remotedesktop.SessionStats{
+				RTTMs:         11.4,
+				BitrateBPS:    9_420_000,
+				BytesPerSec:   1_177_500,
+				CurrentFPS:    119,
+				TargetFPS:     120,
+				HostMaxFPS:    180,
+				PacketLossPct: 0.0,
+				Width:         1920,
+				Height:        1080,
+				NativeWidth:   2560,
+				NativeHeight:  1440,
+				Quality:       remotedesktop.Quality1080p,
+				Codec:         "H.264 (HW)",
+				CaptureMode:   "DXGI",
+				NetworkPath:   "direct UDP",
+			},
+			StartedAt: now.Add(-3 * time.Minute),
+			UpdatedAt: now,
+		},
+		{
+			SessionID:    "rd-preview-2",
+			Direction:    remotedesktop.DirectionIncoming,
+			PeerID:       "dev-table",
+			PeerName:     "WORKSTATION-STUDIO",
+			PeerIP:       "10.77.0.5",
+			State:        remotedesktop.StateConnected,
+			AutoAccepted: true,
+			ViewOnly:     true,
+			Stats: remotedesktop.SessionStats{
+				Width:       1280,
+				Height:      720,
+				TargetFPS:   60,
+				Codec:       "H.264 (HW)",
+				CaptureMode: "DXGI",
+			},
+			StartedAt: now.Add(-1 * time.Minute),
+			UpdatedAt: now,
+		},
+		{
+			SessionID:  "rd-preview-3",
+			Direction:  remotedesktop.DirectionOutgoing,
+			PeerID:     "dev-bob",
+			PeerName:   "LAPTOP-BOB",
+			PeerIP:     "10.77.0.4",
+			State:      remotedesktop.StateFailed,
+			ReasonCode: remotedesktop.ReasonPluginNotInstalled,
+			StartedAt:  now.Add(-5 * time.Minute),
+			UpdatedAt:  now.Add(-5 * time.Minute),
+		},
+	}
+}
+
+func previewTransferSnapshotsFixture() []filetransfer.TransferSnapshot {
+	now := time.Now().UTC()
+	return []filetransfer.TransferSnapshot{
+		{
+			TransferID: "ft-preview-1",
+			Direction:  filetransfer.DirectionSend,
+			PeerID:     "dev-alice",
+			PeerName:   "DESKTOP-ALICE",
+			PeerIP:     "10.77.0.3",
+			FileNames:  []string{"build-v1.5.0-beta-2.zip", "release-notes.md"},
+			TotalBytes: 48 * 1024 * 1024,
+			DoneBytes:  31 * 1024 * 1024,
+			SpeedBPS:   24 * 1024 * 1024,
+			State:      filetransfer.StateTransferring,
+			StartedAt:  now.Add(-4 * time.Second),
+			UpdatedAt:  now,
+		},
+		{
+			TransferID:   "ft-preview-2",
+			Direction:    filetransfer.DirectionReceive,
+			PeerID:       "dev-alice",
+			PeerName:     "DESKTOP-ALICE",
+			PeerIP:       "10.77.0.3",
+			FileNames:    []string{"design-spec.pdf"},
+			TotalBytes:   6 * 1024 * 1024,
+			DoneBytes:    6 * 1024 * 1024,
+			State:        filetransfer.StateCompleted,
+			AutoAccepted: true,
+			StartedAt:    now.Add(-2 * time.Minute),
+			UpdatedAt:    now.Add(-90 * time.Second),
+		},
+		{
+			TransferID: "ft-preview-3",
+			Direction:  filetransfer.DirectionSend,
+			PeerID:     "dev-bob",
+			PeerName:   "LAPTOP-BOB",
+			PeerIP:     "10.77.0.4",
+			FileNames:  []string{"logs-2026.tar.gz"},
+			TotalBytes: 12 * 1024 * 1024,
+			DoneBytes:  0,
+			State:      filetransfer.StateFailed,
+			ReasonCode: filetransfer.ReasonPluginNotInstalled,
+			StartedAt:  now.Add(-5 * time.Minute),
+			UpdatedAt:  now.Add(-5 * time.Minute),
+		},
+	}
+}
+
+func previewUpdateResultFixture() updater.UpdateCheckResult {
+	return updater.UpdateCheckResult{
+		Available:      true,
+		UpdateNeeded:   true,
+		Outdated:       true,
+		CurrentVersion: "1.4.1",
+		ServerVersion:  core.CurrentVersion,
+		Release: &core.ClientRelease{
+			Version:     core.CurrentVersion,
+			Platform:    core.ReleasePlatformWindowsAMD64,
+			Kind:        core.ReleaseKindInstaller,
+			Filename:    "TLAN-Setup-" + core.CurrentVersion + ".exe",
+			Size:        14*1024*1024 + 320*1024,
+			SHA256:      "9c4e7f2b81a3d05e6f14b9c8d2a7e3f1045b8a2c9d7e1f3a6b8c0d4e5f7a9b1c",
+			NotesZH:     "1. 新增插件系统与内置点对点文件互传插件，支持多人发送、接收弹窗确认与自动接收白名单。\n2. 支持服务器托管客户端更新包与一键自动升级，低版本客户端可直接弹窗升级。\n3. 修复安装程序自定义目录无法浏览其他磁盘与异常提示弹窗文字截断问题。",
+			NotesEN:     "1. Added Plugin Center and built-in encrypted LAN File Transfer with multi-peer send, consent prompts, and searchable auto-accept whitelist.\n2. Added server-hosted Windows client releases and verified one-click auto-update.\n3. Fixed installer folder browsing and long-text error dialog wrapping.",
+			PublishedAt: time.Now().UTC().Add(-2 * time.Hour),
+		},
+		DownloadPath: core.ClientReleaseDownloadPath(core.ReleasePlatformWindowsAMD64),
+	}
 }
