@@ -5,8 +5,9 @@ set -Eeuo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL=C
-CHECK=0 REPLACE_CADDY=0 SKIP_FIREWALL=0
+CHECK=0 REPLACE_CADDY=0 SKIP_FIREWALL=0 EXPLICIT_HOST=0
 PUBLIC_HOST="${TLAN_PUBLIC_HOST:-}"
+if [[ -n $PUBLIC_HOST ]]; then EXPLICIT_HOST=1; fi
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --check) CHECK=1 ;;
@@ -15,9 +16,11 @@ while [[ $# -gt 0 ]]; do
         --host)
             [[ $# -ge 2 ]] || { printf 'Missing value for --host\n' >&2; exit 1; }
             PUBLIC_HOST="$2"
+            EXPLICIT_HOST=1
             shift ;;
         --host=*)
-            PUBLIC_HOST="${1#--host=}" ;;
+            PUBLIC_HOST="${1#--host=}"
+            EXPLICIT_HOST=1 ;;
         --help|-h)
             cat <<'HELP'
 TLAN Linux amd64 installer (CentOS 7.9 / Debian / Ubuntu)
@@ -29,7 +32,7 @@ Usage: sudo bash TLAN-server-linux-amd64.run [OPTIONS]
 Endpoint: https://<your-server-host>:8443 ; STUN: <your-server-host>:3478
 Cloud security group must allow TCP 80, TCP 8443, TCP 8444 and UDP 3478.
 TCP 80 is required for automatic certificate issuance and renewal.
-Exit: 0 ready/check passed; 1 failed; 2 installed, certificate pending;
+Exit: 0 ready/check passed; 1 failed; 2 installed, certificate pending or non-global host;
       3 installed, firewall needs attention.
 HELP
             exit 0 ;;
@@ -122,6 +125,20 @@ if [[ -z $PUBLIC_HOST ]]; then
     PUBLIC_HOST='127.0.0.1'
 fi
 [[ $PUBLIC_HOST =~ ^[A-Za-z0-9._-]+$ ]] || die "Invalid --host value: $PUBLIC_HOST"
+HOST_IS_GLOBAL=1
+HOST_CHECK_ERR=''
+if ! HOST_CHECK_ERR=$("$WORK/install-helper" check-host "$PUBLIC_HOST" 2>&1); then
+    HOST_IS_GLOBAL=0
+    if (( ! EXPLICIT_HOST )); then
+        if (( CHECK )); then
+            printf 'WARNING: Auto-detected host %s is non-global (%s). Pass --host <PUBLIC_IP_OR_DOMAIN> when installing on NAT cloud VMs.\n' "$PUBLIC_HOST" "$HOST_CHECK_ERR" >&2
+        else
+            die "Auto-detected host '${PUBLIC_HOST}' is a non-global address (${HOST_CHECK_ERR}). On NAT/EIP cloud VMs, Caddy would only issue a certificate for this private IP and external clients will fail TLS verification. Re-run with --host <PUBLIC_IP_OR_DOMAIN> (or set TLAN_PUBLIC_HOST)."
+        fi
+    else
+        printf 'WARNING: Explicit --host %s is non-global (%s). External internet clients will fail TLS validation unless this address is directly routable.\n' "$PUBLIC_HOST" "$HOST_CHECK_ERR" >&2
+    fi
+fi
 sed -i "s|{\\\$TLAN_PUBLIC_HOST:}|${PUBLIC_HOST}|g" "$WORK/Caddyfile"
 "$WORK/caddy" validate --config "$WORK/Caddyfile" --adapter caddyfile
 # Refuse symlinks for all managed paths, including their ancestors.
@@ -248,20 +265,29 @@ else
 fi
 printf '\nInstalled: https://%s:8443\nConfig (contains secrets): /var/lib/tlan/tlan-config.yml\nBackup: %s\n' "$PUBLIC_HOST" "$BACKUP"
 printf 'Share only network.join_code with clients. Never share security.admin_token.\n'
-log 'Waiting up to 45 seconds for a trusted IP certificate'
+log 'Waiting up to 45 seconds for a trusted certificate matching PUBLIC_HOST SAN'
 HTTPS_OK=1
-"$WORK/install-helper" probe https 45 "$PUBLIC_HOST" || HTTPS_OK=0
+if (( HOST_IS_GLOBAL )); then
+    "$WORK/install-helper" probe https 45 "$PUBLIC_HOST" || HTTPS_OK=0
+else
+    "$WORK/install-helper" probe https --allow-private-host 45 "$PUBLIC_HOST" || HTTPS_OK=0
+fi
 if (( ! FIREWALL_OK )); then
     printf 'INSTALLED; host firewall update failed. Check TCP 80/8443/8444 and UDP 3478.\n' >&2
     exit 3
 fi
 if (( ! HTTPS_OK )); then
-    printf 'INSTALLED; HTTPS is not ready yet. Caddy will retry certificate issuance automatically.\n' >&2
+    printf 'INSTALLED; HTTPS is not ready yet or TLS certificate SAN does not match %s. Caddy will retry certificate issuance automatically.\n' "$PUBLIC_HOST" >&2
     printf 'Check cloud TCP 80/8443, outbound HTTPS/DNS, system clock and CA roots.\n' >&2
     printf 'Logs: journalctl -u tlan-https -n 100 --no-pager\n' >&2
     exit 2
 fi
-printf '\nREADY: backend and certificate-verified HTTPS health checks passed (NAT instances without hairpin use local gateway verification).\n'
+if (( ! HOST_IS_GLOBAL )); then
+    printf '\nINSTALLED (NON-GLOBAL HOST — NOT EXTERNALLY READY): backend and local TLS SAN verification passed for %s, but %s is non-global (%s) and unreachable from the public internet.\n' "$PUBLIC_HOST" "$PUBLIC_HOST" "$HOST_CHECK_ERR" >&2
+    printf 'For NAT/EIP cloud VMs, re-run with --host <YOUR_PUBLIC_EIP_OR_DOMAIN> so external clients pass TLS verification.\n' >&2
+    exit 2
+fi
+printf '\nREADY: backend and certificate-verified HTTPS health checks passed (TLS SAN verified for %s; NAT instances without hairpin use local gateway verification).\n' "$PUBLIC_HOST"
 printf 'External reachability still depends on cloud security groups and network rules.\n'
 exit 0
 __TLAN_PAYLOAD_BELOW__
