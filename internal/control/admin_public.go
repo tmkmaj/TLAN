@@ -84,9 +84,30 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 		console.setServerDisplay(w, r, requestID)
 	case r.URL.Path == "/api/v1/admin/network-name" && r.Method == http.MethodPost:
 		console.setNetworkName(w, r, requestID)
+	case r.URL.Path == "/api/v1/admin/plugins" && r.Method == http.MethodGet:
+		console.listPlugins(w, requestID)
+	case r.URL.Path == "/api/v1/admin/plugins/config" && r.Method == http.MethodGet:
+		console.getPluginConfig(w, requestID)
+	case r.URL.Path == "/api/v1/admin/plugins/config" && r.Method == http.MethodPost:
+		console.setPluginConfig(w, r, requestID)
+	case r.URL.Path == "/api/v1/admin/plugins/register" && r.Method == http.MethodPost:
+		console.registerPlugin(w, r, requestID)
+	case strings.HasPrefix(r.URL.Path, "/api/v1/admin/plugins/") && r.Method == http.MethodDelete:
+		pluginID := strings.TrimPrefix(r.URL.Path, "/api/v1/admin/plugins/")
+		if strings.Contains(pluginID, "/") || pluginID == "" {
+			writeAdminFailure(w, http.StatusNotFound, requestID, "NOT_FOUND", "接口不存在")
+			return
+		}
+		console.deletePlugin(w, r, requestID, pluginID)
+	case r.URL.Path == "/api/v1/admin/client-release" && r.Method == http.MethodGet:
+		console.getClientRelease(w, r, requestID)
+	case r.URL.Path == "/api/v1/admin/client-release" && r.Method == http.MethodPost:
+		console.uploadClientRelease(w, r, requestID)
+	case r.URL.Path == "/api/v1/admin/client-release" && r.Method == http.MethodDelete:
+		console.deleteClientRelease(w, r, requestID)
 	case strings.HasPrefix(r.URL.Path, "/api/v1/admin/members/") && r.Method == http.MethodPost:
 		console.memberActionForPrefix(w, r, requestID, "/api/v1/admin/members/")
-	case r.URL.Path == "/api/v1/admin/overview" || r.URL.Path == "/api/v1/admin/members" || r.URL.Path == "/api/v1/admin/relay-sessions" || r.URL.Path == "/api/v1/admin/frp-port-range" || r.URL.Path == "/api/v1/admin/server-display" || r.URL.Path == "/api/v1/admin/network-name" || strings.HasPrefix(r.URL.Path, "/api/v1/admin/members/"):
+	case r.URL.Path == "/api/v1/admin/overview" || r.URL.Path == "/api/v1/admin/members" || r.URL.Path == "/api/v1/admin/relay-sessions" || r.URL.Path == "/api/v1/admin/frp-port-range" || r.URL.Path == "/api/v1/admin/server-display" || r.URL.Path == "/api/v1/admin/network-name" || r.URL.Path == "/api/v1/admin/plugins" || r.URL.Path == "/api/v1/admin/plugins/config" || r.URL.Path == "/api/v1/admin/plugins/register" || r.URL.Path == "/api/v1/admin/client-release" || strings.HasPrefix(r.URL.Path, "/api/v1/admin/plugins/") || strings.HasPrefix(r.URL.Path, "/api/v1/admin/members/"):
 		writeAdminFailure(w, http.StatusMethodNotAllowed, requestID, "METHOD_NOT_ALLOWED", "请求方法不允许")
 	default:
 		writeAdminFailure(w, http.StatusNotFound, requestID, "NOT_FOUND", "接口不存在")

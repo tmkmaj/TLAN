@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -291,6 +292,72 @@ func TestAdminPublicURLAllowsProxyHostOriginAndSetsSecureCookie(t *testing.T) {
 	cookies := loginRec.Result().Cookies()
 	if len(cookies) == 0 || !cookies[0].Secure {
 		t.Fatalf("expected Secure cookie for public HTTPS admin URL, got %+v", cookies)
+	}
+
+	// Proxied /metrics with X-Admin-Token also succeeds when admin_public_url is configured.
+	metricsReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	metricsReq.Host = "203.0.113.10:8444"
+	metricsReq.Header.Set("X-Admin-Token", "test-admin-token")
+	metricsRec := httptest.NewRecorder()
+	handler.ServeHTTP(metricsRec, metricsReq)
+	if metricsRec.Code != http.StatusOK {
+		t.Fatalf("proxied /metrics status = %d, want 200", metricsRec.Code)
+	}
+}
+
+func TestWarnAdminPublicURLConfigAndMissingPublicURLHostWarning(t *testing.T) {
+	captureLogs := func(fn func()) string {
+		var buf bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		defer slog.SetDefault(prev)
+		fn()
+		return buf.String()
+	}
+
+	// Non-loopback admin listener with empty admin_public_url must emit startup warning.
+	out := captureLogs(func() {
+		WarnAdminPublicURLConfig("0.0.0.0:8081", "", false, "127.0.0.1:8080", false)
+	})
+	if !strings.Contains(out, "admin_public_url is empty on non-loopback") {
+		t.Fatalf("expected non-loopback warning, got %q", out)
+	}
+
+	// Proxied loopback Caddy layout with empty admin_public_url must emit startup warning.
+	out = captureLogs(func() {
+		WarnAdminPublicURLConfig("127.0.0.1:8081", "", false, "127.0.0.1:8080", false)
+	})
+	if !strings.Contains(out, "admin_public_url is empty on proxied loopback") {
+		t.Fatalf("expected proxied loopback warning, got %q", out)
+	}
+
+	// Configured admin_public_url produces no warning.
+	out = captureLogs(func() {
+		WarnAdminPublicURLConfig("127.0.0.1:8081", "https://203.0.113.10:8444", false, "127.0.0.1:8080", false)
+	})
+	if out != "" {
+		t.Fatalf("expected no warning when admin_public_url is set, got %q", out)
+	}
+
+	// Unmatched reverse-proxied Host when admin_public_url is empty returns 404 and logs a warning once.
+	store, err := storage.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := (&Server{Store: store, AdminToken: "test-admin-token"}).AdminHandlerWithOptions("test-admin-token", false, "127.0.0.1:8081", "")
+	out = captureLogs(func() {
+		for i := 0; i < 2; i++ {
+			req := httptest.NewRequest(http.MethodGet, "/admin", nil)
+			req.Host = "203.0.113.10:8444"
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("unconfigured proxied /admin status = %d, want 404", rec.Code)
+			}
+		}
+	})
+	if strings.Count(out, "admin_public_url is not configured") != 1 {
+		t.Fatalf("expected exactly 1 Host-rejection warning, got %q", out)
 	}
 }
 
