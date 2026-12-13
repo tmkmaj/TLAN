@@ -12,19 +12,19 @@
 
 **60 秒一键部署 Linux 服务端，零路由器配置实现好友低延迟联机与内网服务发布。**
 
-[![Release](https://img.shields.io/badge/版本-v1.4.1-2563EB?style=flat-square&logo=github)](https://github.com/tmkmaj/TLAN/releases) [![Platform](https://img.shields.io/badge/平台-Linux%20%7C%20Windows-0EA5E9?style=flat-square)](#快速开始linux-服务端部署) [![Go Version](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod) [![Tunnel](https://img.shields.io/badge/隧道-WireGuard-10B981?style=flat-square)](#架构与工作原理) [![Port Mapping](https://img.shields.io/badge/穿透-STUN%20%2B%20FRP-8B5CF6?style=flat-square)](#界面预览) [![License](https://img.shields.io/badge/协议-MIT-F4C430?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/badge/版本-v1.5.0--beta--2-2563EB?style=flat-square&logo=github)](https://github.com/tmkmaj/TLAN/releases) [![Platform](https://img.shields.io/badge/平台-Linux%20%7C%20Windows-0EA5E9?style=flat-square)](#快速开始linux-服务端部署) [![Go Version](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod) [![Tunnel](https://img.shields.io/badge/隧道-WireGuard-10B981?style=flat-square)](#架构与工作原理) [![Port Mapping](https://img.shields.io/badge/穿透-STUN%20%2B%20FRP-8B5CF6?style=flat-square)](#界面预览) [![License](https://img.shields.io/badge/协议-MIT-F4C430?style=flat-square)](LICENSE)
 
-[什么是 TLAN？](#什么是-tlan) · [界面预览](#界面预览) · [架构与工作原理](#架构与工作原理) · [快速开始（服务端）](#快速开始linux-服务端部署) · [Windows 客户端](#windows-桌面客户端) · [版本对齐机制](#版本管理与强制对齐机制) · [常见问题](#常见问题)
+[什么是 TLAN？](#什么是-tlan) · [插件生态与 v1.5 Beta](#模块化插件生态与-v15-beta-新特性) · [界面预览](#界面预览) · [架构与工作原理](#架构与工作原理) · [快速开始（服务端）](#快速开始linux-服务端部署) · [Windows 客户端](#windows-桌面客户端) · [版本对齐机制](#版本管理与强制对齐机制) · [常见问题](#常见问题)
 
-<code>git clone https://github.com/tmkmaj/TLAN.git && cd TLAN && sudo bash install.sh</code>
+<code>git clone -b beta https://github.com/tmkmaj/TLAN.git && cd TLAN && sudo bash install.sh</code>
 
 </div>
 
 <br />
 
 > [!IMPORTANT]
-> 请从官方 [tmkmaj/TLAN Releases](https://github.com/tmkmaj/TLAN/releases) 下载预编译的 Windows 安装包与 Linux 独立部署包。
-> TLAN 在登录入网与会话维持阶段均执行严格的 **`Major.Minor`（大版本.中版本）强制版本对齐校验**，确保客户端与服务端通信协议及 FRP 租约策略完全一致。
+> **Beta 测试通道（`v1.5.0-beta-2` —— TLAN `1.5.0` 的 Beta 预发布版，非 `1.5.1` Beta）**：当前 `beta` 分支用于抢先体验 TLAN **v1.5.0** 核心新特性（**独立版本号插件体系与官方单插件独立仓库**、**局域网加密文件传输 `v1.0.0`**、**原生低延迟远程桌面 `v1.1.1`** 及 **自托管客户端一键自动更新**）。如需稳定版（`v1.4.x`），请切换至 `main` 分支。
+> 请从官方 [tmkmaj/TLAN Releases](https://github.com/tmkmaj/TLAN/releases) 下载预编译安装包。TLAN 在入网与会话阶段均执行严格的 **`Major.Minor` 强制版本对齐校验**（自动忽略 `-beta-2` 等预发布后缀）。
 
 ---
 
@@ -58,16 +58,37 @@
 </tr>
 <tr>
 <td width="50%" valign="top">
-<h3>原生三语与浅色/深色双主题</h3>
-<p>支持 <strong>跟随系统 / 简体中文 / English / Русский</strong> 实时无感切换，支持 <strong>浅色 / 深色 / 跟随系统</strong> 外观、离屏快照丝滑窗口拖动、系统托盘常驻、单实例唤醒以及一键脱敏诊断报告导出。</p>
+<h3>按需启用插件生态与 Go SDK</h3>
+<p>支持按需安装内置插件或第三方外部插件（基于 <strong>stdio JSON-RPC 2.0</strong> 并在 Windows Job Object 沙箱中隔离运行），支持服务端统一分发或本地侧载、双方互装检测以及公开 SDK（<code>pkg/pluginsdk</code>）。</p>
 </td>
 <td width="50%" valign="top">
-<h3>Linux 一键自动化部署</h3>
-<p><code>install.sh</code> 自动检查系统与 <code>systemd</code> 环境、补齐依赖、配置 Caddy HTTPS 反代网关、生成 <code>0600</code> 最小权限配置、注册守护进程并放行 <code>ufw</code> / <code>firewalld</code> 防火墙，同时内置 Prometheus <code>/metrics</code> 监控接口。</p>
+<h3>局域网加密文件传输与原生远程桌面</h3>
+<p>内置两款仅绑定虚拟局域网 IP 的官方插件：<strong>文件传输</strong>（<code>:19420/tcp</code>，身份校验 + 授权弹窗/白名单 + 多人并发分发）与 <strong>远程桌面</strong>（<code>:19430/tcp</code> + <code>:19431/udp</code>，Media Foundation H.264 硬编解码、多屏切换、剪贴板同步与宿主机悬浮控制条）。</p>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<h3>自托管客户端一键自动更新</h3>
+<p>管理员可在客户端 <strong>管理面板</strong> 或 Web <code>/admin</code> 上传新版本客户端安装包；即便是触发 <code>HTTP 426</code> 版本拦截的旧客户端，也可通过豁免接口自动检测、校验 SHA-256 并通过 <code>--silent-update</code> 原子静默升级。</p>
+</td>
+<td width="50%" valign="top">
+<h3>原生三语、双主题与一键部署</h3>
+<p>支持 <strong>跟随系统 / 简体中文 / English / Русский</strong> 与 <strong>浅色 / 深色</strong> 无感切换、现代双栏 Windows 安装向导，以及 <code>install.sh</code> 一键自动化 Linux 服务端部署与 Prometheus <code>/metrics</code> 监控。</p>
 </td>
 </tr>
 </tbody>
 </table>
+
+---
+
+## 模块化插件生态与 v1.5 Beta 新特性
+
+从 **`v1.5.0-beta-2`**（**TLAN `1.5.0` Beta**）起，TLAN 引入 **按需启用（Opt-In）的模块化插件架构** 与 **独立插件版本管理体系**（支持 `version`、`min_client_version`、`repository`、`changelog` 以及官方插件单仓库独立演进），所有扩展能力在用户手动安装并启用前均不会监听任何端口或驻留后台：
+
+- **官方「文件传输 (`file-transfer`)」插件（`v1.0.0`，独立仓库：[`tmkmaj/tlan-plugin-file-transfer`](https://github.com/tmkmaj/tlan-plugin-file-transfer)，`<虚拟IP>:19420/tcp`）**：直接走 WireGuard 加密虚拟局域网传输文件，强制校验发送端虚拟 IP 与 DeviceID 绑定关系，支持接收端确认弹窗、按设备配置自动接收白名单、文件名安全清洗以及多目标并发分发。
+- **官方「远程桌面 (`remote-desktop`)」插件（`v1.1.1`，独立仓库：[`tmkmaj/tlan-plugin-remote-desktop`](https://github.com/tmkmaj/tlan-plugin-remote-desktop)，`<虚拟IP>:19430/tcp` + `19431/udp`）**：原生 Windows DXGI/GDI 采集 + BT.709 双线性与 2×2 色度缩放 + **Windows Media Foundation H.264 High Profile + CABAC** 实时码率调控、UDP 平滑发包、GCC-lite 码率自适应与异步解码管线，支持动态分辨率与帧率热切换、多标签可拆出独立窗口、被控端授权/独立白名单及实时网络 HUD。
+- **第三方外部插件与 Go SDK（`pkg/pluginsdk`）**：通过标准输入输出 JSON-RPC 2.0 即可编写独立语言/Go 插件（参见 [examples/hello-plugin](examples/hello-plugin)），支持由服务端插件目录统一下发或直接放入 `%AppData%\TLAN\plugins\<id>\manifest.json` 侧载运行，进程受 Windows Job Object 隔离，并可向成员右键菜单注入自定义动作。
+- **自托管客户端更新分发（`internal/updater`）**：管理员上传客户端发行包至 `tlan-server` 后，所有成员可在客户端内一键完成下载、SHA-256 校验与静默覆盖更新，彻底解决 `Major.Minor` 升级时手动发包烦恼。
 
 ---
 
@@ -140,7 +161,7 @@ TLAN 将服务端与客户端的交互划分为 **控制与版本门禁面**、*
 ### 方式一：交互式一键安装（推荐）
 
 ```bash
-git clone https://github.com/tmkmaj/TLAN.git
+git clone -b beta https://github.com/tmkmaj/TLAN.git
 cd TLAN
 sudo bash install.sh
 ```
@@ -171,11 +192,11 @@ sudo bash install.sh \
 
 ### 方式三：使用 Release 预编译自解压安装包（免编译）
 
-从 [GitHub Releases](https://github.com/tmkmaj/TLAN/releases) 下载 `TLAN-server-v1.4.1-linux-amd64.run`，无需在服务器编译即可一键完成安装：
+从 [GitHub Releases](https://github.com/tmkmaj/TLAN/releases) 下载 `TLAN-server-v1.5.0-beta-2-linux-amd64.run`，无需在服务器编译即可一键完成安装：
 
 ```bash
-chmod +x TLAN-server-v1.4.1-linux-amd64.run
-sudo ./TLAN-server-v1.4.1-linux-amd64.run --host "你的公网IP或域名"
+chmod +x TLAN-server-v1.5.0-beta-2-linux-amd64.run
+sudo ./TLAN-server-v1.5.0-beta-2-linux-amd64.run --host "你的公网IP或域名"
 ```
 
 ### 需要放行的防火墙 / 云安全组端口
@@ -216,10 +237,10 @@ sudo systemctl restart tlan
 
 可直接从 [GitHub Releases](https://github.com/tmkmaj/TLAN/releases) 下载对应版本客户端：
 
-- **单文件 Windows 现代安装向导（推荐）**：`TLAN-Setup-v1.4.1-windows-amd64.exe`
+- **单文件 Windows 现代安装向导（推荐）**：`TLAN-Setup-v1.5.0-beta-2-windows-amd64.exe`
   - 全新双栏现代安装界面，内置 **简体中文 / English / Русский** 实时语言切换、自定义目录、实时安装进度条与一键启动体验。
   - 自动整合 `TLAN.exe`、`wintun.dll` 与 `frpc.exe`，创建开始菜单快捷方式（**最近添加** 与 **所有应用**）、可选桌面快捷方式、**开机自动启动**，并注册 Windows **应用和功能** 标准卸载向导（`TLAN-Uninstall.exe`）。
-- **绿色免安装压缩包**：`TLAN-client-v1.4.1-windows-amd64.zip`
+- **绿色免安装压缩包**：`TLAN-client-v1.5.0-beta-2-windows-amd64.zip`
   - 解压后直接以管理员身份运行 `TLAN.exe` 即可（内含 `wintun.dll`、`frpc.exe`、`tlan-icon.png`）。
 
 > [!NOTE]
@@ -252,7 +273,7 @@ go install github.com/tc-hib/go-winres@latest
 .\build-windows-client.ps1 -ServerURL "https://your-server.example.com:8443" -STUNAddress "your-server.example.com:3478"
 ```
 
-构建产物输出至 `dist\TLAN-Setup-v1.4.1-windows-amd64.exe`、`dist\TLAN-client-v1.4.1-windows-amd64.zip` 与 `dist\windows\TLAN.exe`。
+构建产物输出至 `dist\TLAN-Setup-v1.5.0-beta-2-windows-amd64.exe`、`dist\TLAN-client-v1.5.0-beta-2-windows-amd64.zip` 与 `dist\windows\TLAN.exe`。
 
 ---
 
@@ -262,13 +283,13 @@ TLAN 严格采用 **`大版本.中版本.小版本`（`Major.Minor.Patch`）** �
 
 | 版本段 | 递增触发条件 | 示例 | 客户端与服务端兼容规则 |
 | :--- | :--- | :--- | :--- |
-| **小版本 (`Patch`)** | 仅针对客户端进行同中、大版本修复、UI 或体验优化，未修改服务端 | `1.3.0` -> `1.3.1` | 与同 `1.3.*` 服务端完全兼容 |
-| **中版本 (`Minor`)** | 只要修改了服务端逻辑、协议、接口或部署配置即递增中版本号 | `1.3.1` -> `1.4.0` | 要求客户端与服务端均为 `1.4.*` |
+| **小版本 (`Patch`)** | 仅针对客户端进行同中、大版本修复、UI 或体验优化，未修改服务端 | `1.4.0` -> `1.4.1` | 与同 `1.4.*` 服务端完全兼容 |
+| **中版本 (`Minor`)** | 只要修改了服务端逻辑、协议、接口或部署配置即递增中版本号 | `1.4.1` -> `1.5.0-beta-2` | 要求客户端与服务端均为 `1.5.*`（自动忽略预发布后缀） |
 | **大版本 (`Major`)** | 发生重大架构重构或跨代重做更新时递增大版本号 | `1.x.y` -> `2.0.0` | 要求全网节点同步升级至 `2.0.*` |
 
 **强制版本对齐门禁**：
 - 客户端每次请求会在请求头携带 `X-Client-Version`，服务端在所有响应头返回 `X-Server-Version`。
-- 在登录入网（`POST /api/v1/enroll`）及会话请求阶段，**只有客户端与服务端的大版本号和中版本号（`Major.Minor`）完全一致时才允许登录与连接**；版本不匹配时服务端将直接返回 `HTTP 426 Upgrade Required` 并在客户端弹出中英双语升级提示。
+- 在登录入网（`POST /api/v1/enroll`）及会话请求阶段，**只有客户端与服务端的大版本号和中版本号（`Major.Minor`）完全一致时才允许登录与连接**（`-beta-2` 等预发布后缀会在比对时自动剥离）；版本不匹配时服务端返回 `HTTP 426 Upgrade Required`，并允许客户端通过豁免接口 `/api/v1/client-release/...` 一键拉取并升级到服务端托管的新版客户端。
 
 ---
 
@@ -278,27 +299,35 @@ TLAN 严格采用 **`大版本.中版本.小版本`（`Major.Minor.Patch`）** �
 ├── assets/
 │   ├── branding/        # TLAN 官方图标与品牌视觉资源
 │   ├── frp/             # 内置 frpc (Windows) 与 frps (Linux) 二进制及 SHA-256 清单
-│   ├── readme/          # 中英双语 README 界面排布配图与架构原理图
+│   ├── readme/          # 中/英/俄三语 README 界面排布配图与架构原理图
 │   └── windows/         # 签名 wintun.dll (amd64) 虚拟网卡驱动与许可说明
 ├── cmd/
-│   ├── client/          # Windows 桌面客户端（Walk/Win32 GUI、WireGuard、STUN、FRP、管理面板）
-│   ├── installer/       # 单文件 Windows 安装器与卸载器生成组件
+│   ├── client/          # Windows 桌面客户端（虚拟局域网、FRP、文件传输、远程桌面、插件、自动更新、管理面板）
+│   ├── installer/       # 现代三语 Windows 安装向导、静默自更新引擎与卸载器
 │   ├── install-helper/  # Linux 部署环境校验与 TLS 探活辅助工具
-│   └── server/          # Linux 服务端入口（tlan-server）
-├── core/                # 核心协议模型、X25519 公钥校验与 Major.Minor 版本门禁
+│   └── server/          # Linux 服务端（控制面、STUN、TLS 中继、插件目录、客户端发行托管与管理台）
+├── core/                # 核心协议模型、插件与客户端发行 Schema、X25519 校验与 Major.Minor 门禁
 ├── deploy/              # Caddyfile、systemd 单元模板与受控 FRPS 安装脚本
+├── examples/
+│   └── hello-plugin/    # 最小第三方 JSON-RPC 2.0 外部插件示例
 ├── internal/
-│   ├── clientapi/       # 控制面与管理面 HTTP 客户端
-│   ├── clientidentity/  # 基于 Windows DPAPI 的本机密钥、身份与客户端设置持久化
-│   ├── clientui/        # 双语错误解释与敏感凭据自动脱敏
+│   ├── clientapi/       # 控制面、插件目录、客户端发行与管理面 HTTP 客户端
+│   ├── clientidentity/  # 基于 Windows DPAPI 的本机密钥、路径、身份与客户端设置持久化
+│   ├── clientui/        # 三语错误解释（ZH/EN/RU）与敏感凭据自动脱敏
 │   ├── config/          # tlan-config.yml 生成、校验与热加载
-│   ├── control/         # 控制面 API、Web 管理后台 (/admin) 与 Prometheus (/metrics)
-│   ├── coreupdate/      # 核心组件原子校验与更新引擎
+│   ├── control/         # 控制面 API、Web 管理后台 (/admin)、插件与客户端发行接口及 /metrics
+│   ├── coreupdate/      # 核心组件原子校验与语义化版本比对引擎
+│   ├── filetransfer/    # 内置局域网加密 P2P 文件传输引擎（:19420/tcp）
 │   ├── frp/ & frpauth/  # FRP 托管生命周期、本地进程选择器与设备级租约插件
 │   ├── mesh/            # WireGuard 隧道引擎、P2P/中继选路与保活
 │   ├── network/         # STUN 探测服务与 TLS 密文中继转发
 │   ├── platform/        # Windows Wintun / Linux TAP 虚拟网卡适配与防火墙工具
-│   └── storage/         # 网络、成员、入网状态与端口租约持久化存储
+│   ├── plugins/         # 按需插件管理器、JSON-RPC 宿主、Job Object 沙箱与互装发现
+│   ├── remotedesktop/   # Windows 原生抓屏、Media Foundation H.264 硬编解码、键鼠与剪贴板同步
+│   ├── storage/         # 网络、成员、入网状态、插件目录与端口租约持久化存储
+│   └── updater/         # 客户端更新检查、SHA-256 校验与静默安装器交接
+├── pkg/
+│   └── pluginsdk/       # 面向第三方开发者的 Go 插件 SDK（JSON-RPC 2.0 over stdio）
 ├── build-windows-client.ps1
 └── install.sh           # Linux 一键安装与运维脚本
 ```
