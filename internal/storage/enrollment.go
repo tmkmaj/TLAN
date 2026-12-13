@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,14 +61,29 @@ func (s *Store) EnsurePrivateNetwork(name, code, cidr string) (NetworkSummary, e
 // EnrollPrivate issues a token scoped to one device in one network. The HTTP
 // layer seals that token to the device's X25519 key before returning it.
 func (s *Store) EnrollPrivate(req core.RegisterDeviceRequest, code string) (NetworkSummary, Device, string, error) {
-	return s.enrollPrivate(req, code, false)
+	return s.enrollPrivate(req, code, false, true)
+}
+
+// EnrollPrivateWithAuth enforces under the store lock that an already
+// registered device identity cannot be re-enrolled (or have its DisplayName
+// overwritten) unless allowExistingIdentity is true (caller authenticated with
+// the current member token, cryptographic proof-of-possession, or admin token).
+func (s *Store) EnrollPrivateWithAuth(req core.RegisterDeviceRequest, code string, allowExistingIdentity bool) (NetworkSummary, Device, string, error) {
+	return s.enrollPrivate(req, code, false, allowExistingIdentity)
 }
 
 // EnrollPrivateAsAdmin joins the private network without consuming the normal
 // network join code. The caller must authenticate the configured admin token
 // before calling this method.
 func (s *Store) EnrollPrivateAsAdmin(req core.RegisterDeviceRequest) (NetworkSummary, Device, string, error) {
-	return s.enrollPrivate(req, "", true)
+	return s.enrollPrivate(req, "", true, true)
+}
+
+// CredentialHash returns the SHA-256 hex digest used to key persisted member
+// credentials, allowing callers to validate cached responses without retaining
+// plaintext tokens.
+func CredentialHash(token string) string {
+	return credentialHash(token)
 }
 
 // HasActivePrivateMemberCredential reports whether deviceID currently holds at
@@ -91,6 +107,77 @@ func (s *Store) HasActivePrivateMemberCredential(deviceID core.DeviceID) bool {
 	return false
 }
 
+// HasActivePrivateCredentialHash reports whether tokenHash still corresponds to
+// an active, unblocked member credential for deviceID with matching publicKey
+// in the configured private network.
+func (s *Store) HasActivePrivateCredentialHash(deviceID core.DeviceID, publicKey, tokenHash string) bool {
+	if deviceID.Validate() != nil || publicKey == "" || tokenHash == "" {
+		return false
+	}
+	id := deviceID.String()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	netID := s.data.PrivateNetworkID
+	if netID == "" {
+		return false
+	}
+	n, ok := s.data.Networks[netID]
+	if !ok {
+		return false
+	}
+	registered, ok := s.data.Devices[id]
+	if !ok || registered.Blocked || registered.Identity.WireGuardPublicKey != publicKey {
+		return false
+	}
+	member, ok := n.Devices[id]
+	if !ok || member.Blocked || member.PublicKey != publicKey {
+		return false
+	}
+	cred, ok := s.data.MemberCredentials[tokenHash]
+	return ok && cred.NetworkID == netID && cred.DeviceID == id
+}
+
+// IsPrivateDeviceBlocked reports whether deviceID is currently blocked either
+// globally or in the configured private network.
+func (s *Store) IsPrivateDeviceBlocked(deviceID core.DeviceID) bool {
+	if deviceID.Validate() != nil {
+		return false
+	}
+	id := deviceID.String()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if registered, ok := s.data.Devices[id]; ok && registered.Blocked {
+		return true
+	}
+	if n, ok := s.data.Networks[s.data.PrivateNetworkID]; ok {
+		if member, ok := n.Devices[id]; ok && member.Blocked {
+			return true
+		}
+	}
+	return false
+}
+
+// PrivateDeviceRegistration reports whether deviceID already has a registered
+// control-plane identity or private-network slot, and returns its recorded
+// WireGuard public key.
+func (s *Store) PrivateDeviceRegistration(deviceID core.DeviceID) (string, bool) {
+	if deviceID.Validate() != nil {
+		return "", false
+	}
+	id := deviceID.String()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if registered, ok := s.data.Devices[id]; ok {
+		return registered.Identity.WireGuardPublicKey, true
+	}
+	if n, ok := s.data.Networks[s.data.PrivateNetworkID]; ok {
+		if member, ok := n.Devices[id]; ok {
+			return member.PublicKey, true
+		}
+	}
+	return "", false
+}
+
 // VerifyPrivateJoinCode checks whether code matches the active private network
 // join code without issuing or mutating any credentials.
 func (s *Store) VerifyPrivateJoinCode(code string) error {
@@ -109,7 +196,7 @@ func (s *Store) VerifyPrivateJoinCode(code string) error {
 	return nil
 }
 
-func (s *Store) enrollPrivate(req core.RegisterDeviceRequest, code string, admin bool) (NetworkSummary, Device, string, error) {
+func (s *Store) enrollPrivate(req core.RegisterDeviceRequest, code string, admin, allowExistingIdentity bool) (NetworkSummary, Device, string, error) {
 	if err := req.Validate(); err != nil {
 		return NetworkSummary{}, Device{}, "", err
 	}
@@ -126,13 +213,18 @@ func (s *Store) enrollPrivate(req core.RegisterDeviceRequest, code string, admin
 		return NetworkSummary{}, Device{}, "", ErrInvalidPassword
 	}
 	id := req.DeviceID.String()
-	if registered, ok := s.data.Devices[id]; ok && registered.Blocked {
+	registered, regExists := s.data.Devices[id]
+	if regExists && registered.Blocked {
 		return NetworkSummary{}, Device{}, "", ErrBlocked
 	}
-	if member, ok := n.Devices[id]; ok && member.Blocked {
+	member, exists := n.Devices[id]
+	if exists && member.Blocked {
 		return NetworkSummary{}, Device{}, "", ErrBlocked
 	}
-	if existing, ok := s.data.Devices[id]; ok && existing.Identity.WireGuardPublicKey != req.WireGuardPublicKey {
+	if regExists && registered.Identity.WireGuardPublicKey != req.WireGuardPublicKey {
+		return NetworkSummary{}, Device{}, "", ErrConflict
+	}
+	if exists && member.PublicKey != "" && member.PublicKey != req.WireGuardPublicKey {
 		return NetworkSummary{}, Device{}, "", ErrConflict
 	}
 	for other, d := range s.data.Devices {
@@ -140,7 +232,9 @@ func (s *Store) enrollPrivate(req core.RegisterDeviceRequest, code string, admin
 			return NetworkSummary{}, Device{}, "", ErrConflict
 		}
 	}
-	member, exists := n.Devices[id]
+	if !admin && !allowExistingIdentity && (regExists || exists) {
+		return NetworkSummary{}, Device{}, "", ErrConflict
+	}
 	now := time.Now().UTC()
 	customName := strings.TrimSpace(req.DisplayName)
 	if customName != "" {
@@ -159,7 +253,7 @@ func (s *Store) enrollPrivate(req core.RegisterDeviceRequest, code string, admin
 			return NetworkSummary{}, Device{}, "", err
 		}
 		off := false
-		member = Device{ID: id, Name: customName, PublicKey: req.WireGuardPublicKey, VirtualIP: ip, JoinedAt: now, LastSeen: now, Forwarding: &off}
+		member = Device{ID: id, Name: customName, PublicKey: req.WireGuardPublicKey, VirtualIP: ip, JoinedAt: now, LastSeen: now, Forwarding: &off, InstalledPlugins: slices.Clone(registered.InstalledPlugins)}
 		if member.Name == "" {
 			member.Name = "TLAN Device"
 		}
@@ -180,8 +274,7 @@ func (s *Store) enrollPrivate(req core.RegisterDeviceRequest, code string, admin
 		}
 	}
 	s.data.MemberCredentials[credentialHash(token)] = MemberCredential{NetworkID: n.ID, DeviceID: id}
-	registered, exists := s.data.Devices[id]
-	if !exists {
+	if !regExists {
 		registered = RegisteredDevice{Identity: core.DeviceIdentity{DeviceID: req.DeviceID, WireGuardPublicKey: req.WireGuardPublicKey}, CreatedAt: now}
 	}
 	registered.DisplayName = member.Name
