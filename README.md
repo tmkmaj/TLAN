@@ -12,19 +12,19 @@
 
 **Deploy your own control node in 60 seconds. Connect peers with zero router configuration.**
 
-[![Release](https://img.shields.io/badge/Release-v1.4.1-2563EB?style=flat-square&logo=github)](https://github.com/tmkmaj/TLAN/releases) [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-0EA5E9?style=flat-square)](#quick-start-linux-server) [![Go Version](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod) [![Tunnel](https://img.shields.io/badge/Tunnel-WireGuard-10B981?style=flat-square)](#how-tlan-works) [![Port Mapping](https://img.shields.io/badge/NAT-STUN%20%2B%20FRP-8B5CF6?style=flat-square)](#interface-showcase) [![License](https://img.shields.io/badge/License-MIT-F4C430?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/badge/Release-v1.5.0--beta--2-2563EB?style=flat-square&logo=github)](https://github.com/tmkmaj/TLAN/releases) [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-0EA5E9?style=flat-square)](#quick-start-linux-server) [![Go Version](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod) [![Tunnel](https://img.shields.io/badge/Tunnel-WireGuard-10B981?style=flat-square)](#how-tlan-works) [![Port Mapping](https://img.shields.io/badge/NAT-STUN%20%2B%20FRP-8B5CF6?style=flat-square)](#interface-showcase) [![License](https://img.shields.io/badge/License-MIT-F4C430?style=flat-square)](LICENSE)
 
-[What is TLAN?](#what-is-tlan) · [Interface Showcase](#interface-showcase) · [How TLAN Works](#how-tlan-works) · [Quick Start (Server)](#quick-start-linux-server) · [Windows Client](#windows-desktop-client) · [Versioning Gate](#versioning--compatibility-gate) · [FAQ](#faq)
+[What is TLAN?](#what-is-tlan) · [Plugins & v1.5 Beta](#modular-plugins--v15-beta-features) · [Interface Showcase](#interface-showcase) · [How TLAN Works](#how-tlan-works) · [Quick Start (Server)](#quick-start-linux-server) · [Windows Client](#windows-desktop-client) · [Versioning Gate](#versioning--compatibility-gate) · [FAQ](#faq)
 
-<code>git clone https://github.com/tmkmaj/TLAN.git && cd TLAN && sudo bash install.sh</code>
+<code>git clone -b beta https://github.com/tmkmaj/TLAN.git && cd TLAN && sudo bash install.sh</code>
 
 </div>
 
 <br />
 
 > [!IMPORTANT]
-> Download official pre-built installers and server bundles from [tmkmaj/TLAN Releases](https://github.com/tmkmaj/TLAN/releases).
-> TLAN enforces a strict **`Major.Minor` version compatibility gate** (`client Major.Minor == server Major.Minor`) during enrollment and active sessions to guarantee wire-protocol and FRP lease compatibility.
+> **Beta Channel (`v1.5.0-beta-2` — TLAN `1.5.0` Beta Pre-release, NOT `1.5.1` Beta)**: This `beta` branch previews TLAN **v1.5.0** features (**Modular Plugins with Independent Versioning & Standalone Official Plugin Repos**, **Encrypted LAN File Transfer `v1.0.0`**, **Native Remote Desktop `v1.1.1`**, and **Self-Hosted Client Auto-Update**). For the stable v1.4 channel, switch to the `main` branch.
+> Download pre-built installers and server bundles from [tmkmaj/TLAN Releases](https://github.com/tmkmaj/TLAN/releases). TLAN enforces a strict **`Major.Minor` version compatibility gate** (`client Major.Minor == server Major.Minor`, ignoring pre-release suffixes such as `-beta-2`).
 
 ---
 
@@ -58,16 +58,37 @@ Unlike public SaaS virtual LAN tools with shared overcrowded relays or complex c
 </tr>
 <tr>
 <td width="50%" valign="top">
-<h3>Native Trilingual &amp; Dual-Theme UI</h3>
-<p>Instant live toggle between <strong>English / 简体中文 / Русский / Follow System</strong> and <strong>Light / Dark / System</strong> themes, plus server IP privacy masking, system tray residency, single-instance activation, and redacted diagnostic export.</p>
+<h3>Opt-In Plugin Ecosystem &amp; Go SDK</h3>
+<p>Voluntarily install built-in or external third-party plugins (running out-of-process via <strong>JSON-RPC 2.0 over stdio</strong> inside Windows Job Object sandboxes) from local sideload folders or your server's plugin catalog, complete with mutual-install peer detection and <code>pkg/pluginsdk</code>.</p>
 </td>
 <td width="50%" valign="top">
-<h3>One-Command Linux Deployment</h3>
-<p><code>install.sh</code> validates OS &amp; <code>systemd</code>, installs missing packages, provisions Caddy HTTPS termination, hardens file permissions (<code>0600</code>), configures <code>ufw</code> / <code>firewalld</code>, and exposes Prometheus <code>/metrics</code>.</p>
+<h3>Encrypted LAN File Transfer &amp; Remote Desktop</h3>
+<p>Built-in opt-in plugins bound strictly to your virtual mesh IP: <strong>File Transfer</strong> (<code>:19420/tcp</code>, consent + allowlist + multi-peer fan-out) and <strong>Remote Desktop</strong> (<code>:19430/tcp</code> + <code>:19431/udp</code>, Windows Media Foundation H.264 hardware codec, multi-monitor, clipboard sync, and host control bar).</p>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<h3>Self-Hosted Client Auto-Updater</h3>
+<p>Upload Windows client releases directly from the <strong>Admin Panel</strong> or Web <code>/admin</code>. Even <code>HTTP 426</code> outdated clients can fetch the latest installer via the version-gate-exempt release API, verify SHA-256 checksums, and upgrade atomically with <code>--silent-update</code>.</p>
+</td>
+<td width="50%" valign="top">
+<h3>Native Trilingual, Dual-Theme &amp; One-Command Linux</h3>
+<p>Instant live switching across <strong>English / 简体中文 / Русский</strong> and <strong>Light / Dark / System</strong> themes, modern Win32 setup wizard, and turnkey <code>install.sh</code> Linux server deployment with Caddy HTTPS and Prometheus <code>/metrics</code>.</p>
 </td>
 </tr>
 </tbody>
 </table>
+
+---
+
+## Modular Plugins & v1.5 Beta Features
+
+Starting in **`v1.5.0-beta-2`** (**TLAN `1.5.0` Beta**), TLAN introduces an **opt-in modular plugin architecture** with **independent per-plugin semantic versioning** (`version`, `min_client_version`, `repository`, `changelog`) and one-plugin-per-repo maintenance for official plugins so extra peer-to-peer utilities never bind ports or run background listeners unless explicitly installed and enabled by the user:
+
+- **Official `file-transfer` Plugin (`v1.0.0`, Repo: [`tmkmaj/tlan-plugin-file-transfer`](https://github.com/tmkmaj/tlan-plugin-file-transfer), `<VirtualIP>:19420/tcp`)**: Peer-to-peer encrypted file transfers directly over the WireGuard tunnel with virtual-IP-to-DeviceID sender verification, receiver consent dialog, per-peer auto-accept allowlist, filename sanitization, and concurrent multi-recipient delivery.
+- **Official `remote-desktop` Plugin (`v1.1.1`, Repo: [`tmkmaj/tlan-plugin-remote-desktop`](https://github.com/tmkmaj/tlan-plugin-remote-desktop), `<VirtualIP>:19430/tcp` + `19431/udp`)**: Low-latency Windows desktop sharing with DXGI/GDI screen capture, BT.709 bilinear & 2×2 chroma scaling, **Windows Media Foundation H.264 High Profile + CABAC** live bitrate control, UDP packet pacing, GCC-lite ABR, async decode pipeline, live resolution & FPS hot-switching, detachable browser-style tabs, host consent + independent allowlist, and a live network HUD.
+- **External Plugins & Go SDK (`pkg/pluginsdk`)**: Build out-of-process plugins speaking JSON-RPC 2.0 over stdio (see [examples/hello-plugin](examples/hello-plugin)), distribute them through the TLAN server's plugin catalog, or drop them into `%AppData%\TLAN\plugins\<id>\manifest.json`. External processes are isolated under Windows Job Objects and can register right-click peer context actions.
+- **Self-Hosted Client Release Distribution (`internal/updater`)**: Administrators can publish client update packages to `tlan-server` so members upgrade in-place with one click—even when blocked by a `Major.Minor` version mismatch.
 
 ---
 
@@ -140,7 +161,7 @@ Supported Linux distributions: **Debian, Ubuntu, CentOS, RHEL, Rocky Linux, Alma
 ### Option 1: Interactive One-Click Installation (Recommended)
 
 ```bash
-git clone https://github.com/tmkmaj/TLAN.git
+git clone -b beta https://github.com/tmkmaj/TLAN.git
 cd TLAN
 sudo bash install.sh
 ```
@@ -171,11 +192,11 @@ Run `bash install.sh --help` to view all flags (`--no-caddy`, `--binary`, `--htt
 
 ### Option 3: Pre-Built Self-Extracting Release Installer
 
-Download `TLAN-server-v1.4.1-linux-amd64.run` from [GitHub Releases](https://github.com/tmkmaj/TLAN/releases) for offline or zero-compile deployment:
+Download `TLAN-server-v1.5.0-beta-2-linux-amd64.run` from [GitHub Releases](https://github.com/tmkmaj/TLAN/releases) for offline or zero-compile deployment:
 
 ```bash
-chmod +x TLAN-server-v1.4.1-linux-amd64.run
-sudo ./TLAN-server-v1.4.1-linux-amd64.run --host "your.server.ip.or.domain"
+chmod +x TLAN-server-v1.5.0-beta-2-linux-amd64.run
+sudo ./TLAN-server-v1.5.0-beta-2-linux-amd64.run --host "your.server.ip.or.domain"
 ```
 
 ### Required Firewall & Cloud Security Group Ports
@@ -216,10 +237,10 @@ sudo systemctl restart tlan
 
 Download the pre-built client directly from [GitHub Releases](https://github.com/tmkmaj/TLAN/releases):
 
-- **Single-File Windows Setup Installer (Recommended)**: `TLAN-Setup-v1.4.1-windows-amd64.exe`
+- **Single-File Windows Setup Installer (Recommended)**: `TLAN-Setup-v1.5.0-beta-2-windows-amd64.exe`
   - Modern trilingual (`English / 简体中文 / Русский`) setup wizard with custom install directory, live progress bar, and instant launch upon completion.
   - Bundles `TLAN.exe`, `wintun.dll`, and `frpc.exe`, and registers Start Menu shortcuts (**Recently Added** & **All Apps**), optional Desktop shortcut, **Launch at login** option, and standard Windows **Apps & Features** uninstaller (`TLAN-Uninstall.exe`).
-- **Portable Archive**: `TLAN-client-v1.4.1-windows-amd64.zip`
+- **Portable Archive**: `TLAN-client-v1.5.0-beta-2-windows-amd64.zip`
   - Extract and run `TLAN.exe` as Administrator (includes `wintun.dll`, `frpc.exe`, and `tlan-icon.png`).
 
 > [!NOTE]
@@ -252,7 +273,7 @@ go install github.com/tc-hib/go-winres@latest
 .\build-windows-client.ps1 -ServerURL "https://your-server.example.com:8443" -STUNAddress "your-server.example.com:3478"
 ```
 
-Build artifacts are output to `dist\TLAN-Setup-v1.4.1-windows-amd64.exe`, `dist\TLAN-client-v1.4.1-windows-amd64.zip`, and `dist\windows\TLAN.exe`.
+Build artifacts are output to `dist\TLAN-Setup-v1.5.0-beta-2-windows-amd64.exe`, `dist\TLAN-client-v1.5.0-beta-2-windows-amd64.zip`, and `dist\windows\TLAN.exe`.
 
 ---
 
@@ -262,13 +283,13 @@ TLAN follows a strict **`Major.Minor.Patch`** (`大版本.中版本.小版本`) 
 
 | Component | When to Increment | Example | Client/Server Compatibility |
 | :--- | :--- | :--- | :--- |
-| **Patch (`x.y.Z`)** | Client-only bug fixes, UI polish, or performance tuning with zero server changes | `1.3.0` -> `1.3.1` | Fully compatible with any `1.3.*` server |
-| **Minor (`x.Y.0`)** | Any server-side logic, API, storage, or deployment change | `1.3.1` -> `1.4.0` | Requires matching `1.4.*` client & server |
+| **Patch (`x.y.Z`)** | Client-only bug fixes, UI polish, or performance tuning with zero server changes | `1.4.0` -> `1.4.1` | Fully compatible with any `1.4.*` server |
+| **Minor (`x.Y.0`)** | Any server-side logic, API, storage, or deployment change | `1.4.1` -> `1.5.0-beta-2` | Requires matching `1.5.*` client & server (pre-release suffix ignored) |
 | **Major (`X.0.0`)** | Major architectural overhaul or generational rewrite | `1.x.y` -> `2.0.0` | Requires `2.0.*` across all nodes |
 
 **Mandatory Handshake Enforcement**:
 - Clients send `X-Client-Version` on every HTTP control request, and servers respond with `X-Server-Version`.
-- Both enrollment (`POST /api/v1/enroll`) and authenticated member/FRP endpoints require **`client Major.Minor == server Major.Minor`**. Mismatched clients receive `HTTP 426 Upgrade Required` with a clear bilingual upgrade prompt.
+- Both enrollment (`POST /api/v1/enroll`) and authenticated member/FRP endpoints require **`client Major.Minor == server Major.Minor`** (pre-release tags such as `-beta-2` are stripped during comparison). Mismatched clients receive `HTTP 426 Upgrade Required` and can pull the server's hosted client release automatically via the version-gate-exempt `/api/v1/client-release/...` endpoint.
 
 ---
 
@@ -278,27 +299,35 @@ TLAN follows a strict **`Major.Minor.Patch`** (`大版本.中版本.小版本`) 
 ├── assets/
 │   ├── branding/        # Official TLAN icon and branding assets
 │   ├── frp/             # Bundled frpc (Windows) & frps (Linux) binaries and manifests
-│   ├── readme/          # Localized English & Chinese UI and architecture figures
+│   ├── readme/          # Localized English, Chinese & Russian UI and architecture figures
 │   └── windows/         # Signed wintun.dll (amd64) driver binary and license
 ├── cmd/
-│   ├── client/          # Windows native GUI client (Walk/Win32, WireGuard, STUN, FRP, Admin)
-│   ├── installer/       # Single-file Windows setup & uninstaller generator
+│   ├── client/          # Windows native GUI client (Mesh, FRP, File Transfer, Remote Desktop, Plugins, Updater, Admin)
+│   ├── installer/       # Modern trilingual Windows setup, silent updater & uninstaller
 │   ├── install-helper/  # Linux deployment verification & TLS probe utility
-│   └── server/          # Linux control, STUN, TLS relay & admin server (tlan-server)
-├── core/                # Shared protocol models, X25519 validation & Major.Minor version gate
+│   └── server/          # Linux control, STUN, TLS relay, plugin catalog, client release & admin server
+├── core/                # Shared protocol models, plugin/release schemas, X25519 & Major.Minor gate
 ├── deploy/              # Caddyfile, systemd unit templates & managed FRPS installer
+├── examples/
+│   └── hello-plugin/    # Minimal third-party JSON-RPC 2.0 external plugin example
 ├── internal/
-│   ├── clientapi/       # Control plane & admin HTTP client
-│   ├── clientidentity/  # DPAPI-protected local credentials, identity & UI settings
-│   ├── clientui/        # Bilingual error explanation & sensitive token redaction
+│   ├── clientapi/       # Control plane, plugin catalog, client release & admin HTTP client
+│   ├── clientidentity/  # DPAPI-protected local credentials, identity, paths & UI settings
+│   ├── clientui/        # Trilingual error explanation & sensitive token redaction
 │   ├── config/          # tlan-config.yml generation, validation & hot-reload
-│   ├── control/         # Control API, Web Admin Console (/admin) & Prometheus (/metrics)
-│   ├── coreupdate/      # Atomic core component verification & update engine
+│   ├── control/         # Control API, Web Admin Console (/admin), plugin/release hosting & /metrics
+│   ├── coreupdate/      # Atomic core component verification & semver engine
+│   ├── filetransfer/    # Built-in P2P encrypted LAN file transfer engine (:19420/tcp)
 │   ├── frp/ & frpauth/  # Managed FRP lifecycle, process picker & device lease plugin
 │   ├── mesh/            # WireGuard engine, P2P/Relay route selection & keepalive
 │   ├── network/         # STUN server/client & TLS ciphertext relay framing
 │   ├── platform/        # Windows Wintun / Linux TAP adapter & firewall integration
-│   └── storage/         # Persistent network, member, enrollment & lease store
+│   ├── plugins/         # Opt-in plugin manager, JSON-RPC host, Job Object sandbox & mutual discovery
+│   ├── remotedesktop/   # Native Windows screen capture, Media Foundation H.264 codec, input & clipboard
+│   ├── storage/         # Persistent network, member, enrollment, plugin & lease store
+│   └── updater/         # Client update check, SHA-256 verification & silent installer handoff
+├── pkg/
+│   └── pluginsdk/       # Public Go SDK for building external TLAN plugins (JSON-RPC 2.0 over stdio)
 ├── build-windows-client.ps1
 └── install.sh           # Turnkey Linux server installation & management script
 ```
@@ -330,7 +359,16 @@ TLAN always attempts direct UDP hole-punching first using candidates discovered 
 
 <br />
 
-TLAN requires the client and server to share the same `Major.Minor` version (for example, a `v1.4.x` client with a `v1.4.y` server). Upgrade either the Windows client or the Linux server so their first two version segments match.
+TLAN requires the client and server to share the same `Major.Minor` version (for example, a `v1.5.x` client with a `v1.5.y` server; pre-release suffixes like `-beta-1` are ignored). If the administrator has uploaded a matching client release to the server, the client can download, verify SHA-256, and self-update automatically with one click.
+
+</details>
+
+<details>
+<summary><strong>Are File Transfer and Remote Desktop always listening in the background?</strong></summary>
+
+<br />
+
+No. Both `file-transfer` (`:19420/tcp`) and `remote-desktop` (`:19430/tcp` + `:19431/udp`) are **opt-in plugins**. They never bind any ports until you explicitly install and enable them, and even when enabled they bind strictly to your WireGuard virtual mesh IP and require per-request consent (unless you add a trusted peer to your allowlist).
 
 </details>
 

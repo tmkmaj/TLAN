@@ -12,19 +12,20 @@
 
 **Разверните свой сервер за 60 секунд. Подключайте друзей без настройки роутера.**
 
-[![Release](https://img.shields.io/badge/Версия-v1.4.1-2563EB?style=flat-square&logo=github)](https://github.com/tmkmaj/TLAN/releases) [![Platform](https://img.shields.io/badge/Платформа-Linux%20%7C%20Windows-0EA5E9?style=flat-square)](#быстрый-старт-сервер-linux) [![Go Version](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod) [![Tunnel](https://img.shields.io/badge/Туннель-WireGuard-10B981?style=flat-square)](#как-работает-tlan) [![Port Mapping](https://img.shields.io/badge/NAT-STUN%20%2B%20FRP-8B5CF6?style=flat-square)](#обзор-интерфейса) [![License](https://img.shields.io/badge/Лицензия-MIT-F4C430?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/badge/Версия-v1.5.0--beta--2-2563EB?style=flat-square&logo=github)](https://github.com/tmkmaj/TLAN/releases) [![Platform](https://img.shields.io/badge/Платформа-Linux%20%7C%20Windows-0EA5E9?style=flat-square)](#быстрый-старт-сервер-linux) [![Go Version](https://img.shields.io/badge/Go-1.23%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod) [![Tunnel](https://img.shields.io/badge/Туннель-WireGuard-10B981?style=flat-square)](#как-работает-tlan) [![Port Mapping](https://img.shields.io/badge/NAT-STUN%20%2B%20FRP-8B5CF6?style=flat-square)](#обзор-интерфейса) [![License](https://img.shields.io/badge/Лицензия-MIT-F4C430?style=flat-square)](LICENSE)
 
 [Что такое TLAN?](#что-такое-tlan) · [Обзор интерфейса](#обзор-интерфейса) · [Как работает TLAN](#как-работает-tlan) · [Сервер Linux](#быстрый-старт-сервер-linux) · [Клиент Windows](#клиент-для-windows) · [Версионирование](#политика-версий-и-совместимости) · [FAQ](#частые-вопросы-faq)
 
-<code>git clone https://github.com/tmkmaj/TLAN.git && cd TLAN && sudo bash install.sh</code>
+<code>git clone -b beta https://github.com/tmkmaj/TLAN.git && cd TLAN && sudo bash install.sh</code>
 
 </div>
 
 <br />
 
 > [!IMPORTANT]
+> **Бета-канал (`v1.5.0-beta-2` — бета-версия TLAN `1.5.0`, НЕ `1.5.1`)**: предварительный выпуск ветки `v1.5.0` с модульной системой плагинов (независимое версионирование плагинов `file-transfer v1.0.0` и `remote-desktop v1.1.1` в отдельных репозиториях) и встроенным автообновлением клиента.
 > Скачивайте официальные готовые установщики и серверные сборки на странице [tmkmaj/TLAN Releases](https://github.com/tmkmaj/TLAN/releases).
-> TLAN выполняет строгую проверку совместимости **`Major.Minor`** (`клиент Major.Minor == сервер Major.Minor`) при входе и во время сессий (например, клиент `v1.4.1` полностью совместим с сервером `v1.4.0`).
+> TLAN выполняет строгую проверку совместимости **`Major.Minor`** (`клиент Major.Minor == сервер Major.Minor`, пре-релизные суффиксы вроде `-beta-2` игнорируются).
 
 ---
 
@@ -171,11 +172,11 @@ sudo bash install.sh \
 
 ### Вариант 3: готовый самораспаковывающийся пакет из Releases
 
-Скачайте `TLAN-server-v1.4.1-linux-amd64.run` со страницы [GitHub Releases](https://github.com/tmkmaj/TLAN/releases):
+Скачайте `TLAN-server-v1.5.0-beta-2-linux-amd64.run` со страницы [GitHub Releases](https://github.com/tmkmaj/TLAN/releases):
 
 ```bash
-chmod +x TLAN-server-v1.4.1-linux-amd64.run
-sudo ./TLAN-server-v1.4.1-linux-amd64.run --host "ваш.ip.или.домен"
+chmod +x TLAN-server-v1.5.0-beta-2-linux-amd64.run
+sudo ./TLAN-server-v1.5.0-beta-2-linux-amd64.run --host "ваш.ip.или.домен"
 ```
 
 ### Необходимые порты файрвола / облачной группы безопасности
@@ -216,10 +217,10 @@ sudo systemctl restart tlan
 
 Скачайте готовый клиент со страницы [GitHub Releases](https://github.com/tmkmaj/TLAN/releases):
 
-- **Современный единый установщик Windows (рекомендуется)**: `TLAN-Setup-v1.4.1-windows-amd64.exe`
+- **Современный единый установщик Windows (рекомендуется)**: `TLAN-Setup-v1.5.0-beta-2-windows-amd64.exe`
   - Современный мастер установки с поддержкой **Русского, English и 简体中文**, выбором папки установки и индикатором прогресса в реальном времени.
   - Включает `TLAN.exe`, `wintun.dll` и `frpc.exe`, регистрирует ярлык в меню «Пуск», опциональный ярлык на рабочем столе, автозапуск при входе в Windows и стандартный деинсталлятор (`TLAN-Uninstall.exe`).
-- **Портативный архив**: `TLAN-client-v1.4.1-windows-amd64.zip`
+- **Портативный архив**: `TLAN-client-v1.5.0-beta-2-windows-amd64.zip`
   - Распакуйте и запустите `TLAN.exe` от имени администратора.
 
 > [!NOTE]
