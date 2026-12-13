@@ -119,6 +119,40 @@ func TestEnrollPrivateRotatesRandomTokenOnRevokeAndReenroll(t *testing.T) {
 	}
 }
 
+func TestEnrollPrivateWithAuthRejectsUnauthorizedExistingIdentity(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := store.EnsurePrivateNetwork("friends", "friends-code", "10.243.0.0/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := core.RegisterDeviceRequest{
+		DeviceID:           "dev-auth-gate",
+		WireGuardPublicKey: "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+		DisplayName:        "OriginalName",
+	}
+	if _, _, _, err := store.EnrollPrivateWithAuth(req, "friends-code", false); err != nil {
+		t.Fatalf("initial enroll failed: %v", err)
+	}
+	if err := store.RevokeMemberCredentials(n.ID, req.DeviceID.String()); err != nil {
+		t.Fatal(err)
+	}
+	hijack := req
+	hijack.DisplayName = "AttackerName"
+	if _, _, _, err := store.EnrollPrivateWithAuth(hijack, "friends-code", false); err != ErrConflict {
+		t.Fatalf("unauthorized re-enroll err = %v, want ErrConflict", err)
+	}
+	devices, err := store.ListDevices(n.ID)
+	if err != nil || len(devices) != 1 || devices[0].Name != "OriginalName" {
+		t.Fatalf("device state mutated on rejected re-enroll: %+v err=%v", devices, err)
+	}
+	if store.HasActivePrivateMemberCredential(req.DeviceID) {
+		t.Fatal("rejected re-enroll issued an active credential")
+	}
+}
+
 func TestHeartbeatAndUnchangedCandidatesThrottleDiskWrites(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	store, err := Open(path)
@@ -257,5 +291,151 @@ func TestOpenRecoversFromBackupWhenStateCorrupted(t *testing.T) {
 	}
 	if len(recovered.ListNetworks()) == 0 || recovered.ListNetworks()[0].ID != first.ID {
 		t.Fatalf("recovered networks = %+v, want %s", recovered.ListNetworks(), first.ID)
+	}
+}
+
+func TestMissingPrimaryFallsBackToBackup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	netSummary, err := s.EnsurePrivateNetwork("n", "join-code-123", "10.9.0.0/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, token, err := s.EnrollPrivate(core.RegisterDeviceRequest{
+		DeviceID:           "dev-recover-1",
+		WireGuardPublicKey: "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+		DisplayName:        "Alice",
+	}, "join-code-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetServerDisplay("alias", "x"); err != nil {
+		t.Fatal(err) // Writes .bak containing network + device + credential
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err) // Simulate crash between rename/delete and primary rewrite
+	}
+	got, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.ListNetworks()) == 0 || got.ListNetworks()[0].ID != netSummary.ID {
+		t.Fatalf("missing primary ignored .bak: networks=%+v", got.ListNetworks())
+	}
+	devices, err := got.ListDevices(netSummary.ID)
+	if err != nil || len(devices) != 1 || devices[0].ID != "dev-recover-1" {
+		t.Fatalf("missing primary lost devices: devices=%+v err=%v", devices, err)
+	}
+	if _, ok := got.AuthenticateMember(token); !ok {
+		t.Fatal("missing primary lost member credential from .bak")
+	}
+	// Primary file must be restored on disk and subsequent writes must not clobber state.
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("expected restored primary file at %s: %v", path, err)
+	}
+	if _, err := got.SetServerDisplay("alias", "y"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := got.SetServerDisplay("alias", "z"); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reopened.AuthenticateMember(token); !ok {
+		t.Fatal("subsequent writes after recovery lost original credential")
+	}
+}
+
+func TestMissingPrimaryWithCorruptBackupFailsClosed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	badBak := []byte(`{"networks":`)
+	if err := os.WriteFile(path+".bak", badBak, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(path); err == nil {
+		t.Fatal("expected error when primary is missing and .bak is corrupt")
+	}
+	afterBak, err := os.ReadFile(path + ".bak")
+	if err != nil || string(afterBak) != string(badBak) {
+		t.Fatalf("corrupt .bak was unexpectedly modified: %q err=%v", afterBak, err)
+	}
+}
+
+func TestBackupRecoveryCrashWindowDoesNotOverwriteBackup(t *testing.T) {
+	for _, mode := range []string{"missing_primary", "corrupt_primary"} {
+		t.Run(mode, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.json")
+			s, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			netSummary, err := s.EnsurePrivateNetwork("n", "join-code-123", "10.9.0.0/24")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, token, err := s.EnrollPrivate(core.RegisterDeviceRequest{
+				DeviceID:           "dev-crash-1",
+				WireGuardPublicKey: "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+			}, "join-code-123")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.SetServerDisplay("alias", "prod"); err != nil {
+				t.Fatal(err)
+			}
+			bakBefore, err := os.ReadFile(path + ".bak")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if mode == "missing_primary" {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.WriteFile(path, []byte("{corrupt"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Simulate write failure (disk full / read-only dir) during recovery rewrite.
+			origWrite := writeStateFile
+			writeStateFile = func(target string, contents []byte) error {
+				if target == path+".bak" {
+					t.Errorf("recovery attempted to overwrite .bak before primary succeeded")
+				}
+				return os.ErrPermission
+			}
+			_, openErr := Open(path)
+			writeStateFile = origWrite
+			if openErr == nil {
+				t.Fatal("expected recovery Open to fail when primary write fails")
+			}
+
+			bakAfterFailure, err := os.ReadFile(path + ".bak")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(bakAfterFailure) != string(bakBefore) {
+				t.Fatal(".bak was altered when recovery write failed")
+			}
+
+			// Once writes succeed again, recovery must succeed completely from untouched .bak.
+			recovered, err := Open(path)
+			if err != nil {
+				t.Fatalf("recovery after transient failure failed: %v", err)
+			}
+			if len(recovered.ListNetworks()) != 1 || recovered.ListNetworks()[0].ID != netSummary.ID {
+				t.Fatalf("recovered networks = %+v", recovered.ListNetworks())
+			}
+			if _, ok := recovered.AuthenticateMember(token); !ok {
+				t.Fatal("recovered store missing original member credential")
+			}
+		})
 	}
 }
