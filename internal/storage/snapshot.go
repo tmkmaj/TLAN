@@ -9,6 +9,7 @@ func cloneDevice(device Device) Device {
 		forwarding := *device.Forwarding
 		device.Forwarding = &forwarding
 	}
+	device.InstalledPlugins = slices.Clone(device.InstalledPlugins)
 	return device
 }
 

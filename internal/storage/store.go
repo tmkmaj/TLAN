@@ -47,15 +47,18 @@ type ServerDisplayConfig struct {
 var DefaultServerDisplay = ServerDisplayConfig{Mode: ServerDisplayModeIP}
 
 type State struct {
-	PrivateNetworkID  string                        `json:"private_network_id,omitempty"`
-	EnrollmentKey     string                        `json:"enrollment_key,omitempty"`
-	MemberCredentials map[string]MemberCredential   `json:"member_credentials,omitempty"`
-	FRPPortRange      *PortRange                    `json:"frp_port_range,omitempty"`
-	ServerDisplay     *ServerDisplayConfig          `json:"server_display,omitempty"`
-	Networks          map[string]Network            `json:"networks"`
-	Devices           map[string]RegisteredDevice   `json:"devices,omitempty"`
-	Candidates        map[string]CandidateRecord    `json:"candidates,omitempty"`
-	Diagnostics       map[string][]DiagnosticReport `json:"diagnostics,omitempty"`
+	PrivateNetworkID  string                         `json:"private_network_id,omitempty"`
+	EnrollmentKey     string                         `json:"enrollment_key,omitempty"`
+	MemberCredentials map[string]MemberCredential    `json:"member_credentials,omitempty"`
+	FRPPortRange      *PortRange                     `json:"frp_port_range,omitempty"`
+	ServerDisplay     *ServerDisplayConfig           `json:"server_display,omitempty"`
+	ChannelPlugins    *core.ChannelPluginConfig      `json:"channel_plugins,omitempty"`
+	Plugins           map[string]core.PluginManifest `json:"plugins,omitempty"`
+	ClientReleases    map[string]core.ClientRelease  `json:"client_releases,omitempty"`
+	Networks          map[string]Network             `json:"networks"`
+	Devices           map[string]RegisteredDevice    `json:"devices,omitempty"`
+	Candidates        map[string]CandidateRecord     `json:"candidates,omitempty"`
+	Diagnostics       map[string][]DiagnosticReport  `json:"diagnostics,omitempty"`
 }
 type Network struct {
 	ID           string            `json:"id"`
@@ -66,15 +69,16 @@ type Network struct {
 	Devices      map[string]Device `json:"devices"`
 }
 type Device struct {
-	ID         string    `json:"id"`
-	Name       string    `json:"name"`
-	PublicKey  string    `json:"public_key,omitempty"`
-	VirtualIP  string    `json:"virtual_ip"`
-	JoinedAt   time.Time `json:"joined_at"`
-	LastSeen   time.Time `json:"last_seen"`
-	Online     bool      `json:"online"`
-	Blocked    bool      `json:"blocked,omitempty"`
-	Forwarding *bool     `json:"forwarding,omitempty"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	PublicKey        string    `json:"public_key,omitempty"`
+	VirtualIP        string    `json:"virtual_ip"`
+	JoinedAt         time.Time `json:"joined_at"`
+	LastSeen         time.Time `json:"last_seen"`
+	Online           bool      `json:"online"`
+	Blocked          bool      `json:"blocked,omitempty"`
+	Forwarding       *bool     `json:"forwarding,omitempty"`
+	InstalledPlugins []string  `json:"installed_plugins,omitempty"`
 }
 
 // RegisteredDevice is the control-plane identity. Network membership remains
@@ -88,7 +92,8 @@ type RegisteredDevice struct {
 	Blocked     bool                `json:"blocked,omitempty"`
 	// ClientVersion is the release version this device last reported. It gates
 	// access once the server requires a minimum client version.
-	ClientVersion string `json:"client_version,omitempty"`
+	ClientVersion    string   `json:"client_version,omitempty"`
+	InstalledPlugins []string `json:"installed_plugins,omitempty"`
 }
 
 type CandidateRecord struct {
@@ -295,7 +300,7 @@ func (s *Store) JoinRegisteredNetwork(networkID core.NetworkID, name, password s
 		name = "Unnamed device"
 	}
 	now := time.Now().UTC()
-	device := Device{ID: deviceID.String(), Name: strings.TrimSpace(name), PublicKey: registered.Identity.WireGuardPublicKey, VirtualIP: virtualIP, JoinedAt: now, LastSeen: now, Online: true}
+	device := Device{ID: deviceID.String(), Name: strings.TrimSpace(name), PublicKey: registered.Identity.WireGuardPublicKey, VirtualIP: virtualIP, JoinedAt: now, LastSeen: now, Online: true, InstalledPlugins: slices.Clone(registered.InstalledPlugins)}
 	network.Devices[device.ID] = device
 	s.data.Networks[networkID.String()] = network
 	if err := s.persistLocked(); err != nil {
